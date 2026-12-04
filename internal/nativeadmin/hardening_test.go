@@ -2,6 +2,7 @@ package nativeadmin
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
+	"golang.org/x/crypto/scrypt"
 )
 
 func TestClientAddress(t *testing.T) {
@@ -236,6 +238,30 @@ func TestBackupsCopyOnlyAKeyInsideTheDataDirectory(t *testing.T) {
 		keys, _ := filepath.Glob(filepath.Join(dir, "backups", "*", "cookie-encryption.key"))
 		if len(snapshots) != 1 || (len(keys) == 1) != inside {
 			t.Errorf("key inside data dir %v: snapshots %v, keys %v", inside, snapshots, keys)
+		}
+	}
+}
+
+func TestVerifyNodeScryptBase64AndLegacyImportCompat(t *testing.T) {
+	salt := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	key, err := scrypt.Key([]byte("node-modern-password"), salt, 16384, 8, 1, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := "scrypt$" + base64.RawURLEncoding.EncodeToString(salt) + "$" + base64.RawURLEncoding.EncodeToString(key)
+
+	for _, hash := range []string{stored, "$java-hashcode$" + stored} {
+		ok, rehash := verifyPassword("node-modern-password", hash)
+		if !ok || !rehash {
+			t.Fatalf("hash %q: got ok=%v rehash=%v, want true, true", hash[:24], ok, rehash)
+		}
+		if ok, _ := verifyPassword("wrong-password", hash); ok {
+			t.Fatalf("hash %q accepted wrong password", hash[:24])
+		}
+	}
+	for _, malformed := range []string{"scrypt$short$hash", "scrypt$a$b$c", "$java-hashcode$scrypt$bad$hash"} {
+		if ok, _ := verifyPassword("node-modern-password", malformed); ok {
+			t.Fatalf("malformed hash %q accepted", malformed)
 		}
 	}
 }

@@ -59,6 +59,11 @@ func verifyPassword(password, stored string) (ok, rehash bool) {
 		return verifyPBKDF2(password, stored), true
 	case strings.HasPrefix(stored, "scrypt:v1:"):
 		return verifyNodeScrypt(password, stored), true
+	case strings.HasPrefix(stored, "scrypt$"):
+		return verifyNodeScryptBase64(password, stored), true
+	case strings.HasPrefix(stored, "$java-hashcode$scrypt$"):
+		// Earlier v0.4.0–v0.4.2 imports mislabeled scrypt$ hashes as $java-hashcode$.
+		return verifyNodeScryptBase64(password, strings.TrimPrefix(stored, "$java-hashcode$")), true
 	case strings.HasPrefix(stored, "$java-hashcode$"):
 		return equal(javaHashCode(password), strings.TrimPrefix(stored, "$java-hashcode$")), true
 	default:
@@ -122,6 +127,22 @@ func verifyNodeScrypt(password, stored string) bool {
 		return false
 	}
 	actual, err := scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, len(expected))
+	return err == nil && subtle.ConstantTimeCompare(actual, expected) == 1
+}
+
+// verifyNodeScryptBase64 checks scrypt$<base64url salt>$<base64url digest>,
+// the format newer Node.js releases stored with 16-byte raw salts and 64-byte keys.
+func verifyNodeScryptBase64(password, stored string) bool {
+	parts := strings.Split(stored, "$")
+	if len(parts) != 3 || parts[0] != "scrypt" {
+		return false
+	}
+	salt, saltErr := base64.RawURLEncoding.DecodeString(parts[1])
+	expected, hashErr := base64.RawURLEncoding.DecodeString(parts[2])
+	if saltErr != nil || hashErr != nil || len(salt) != 16 || len(expected) != 64 {
+		return false
+	}
+	actual, err := scrypt.Key([]byte(password), salt, 16384, 8, 1, len(expected))
 	return err == nil && subtle.ConstantTimeCompare(actual, expected) == 1
 }
 

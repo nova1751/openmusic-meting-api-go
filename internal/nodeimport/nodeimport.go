@@ -177,7 +177,7 @@ func (r *reader) users(snap *store.Snapshot) error {
 		switch record, ok := goPasswords[authKey]; {
 		case ok:
 			hash = fmt.Sprintf("$pbkdf2-sha256$i=%d$%s$%s", record.Iterations, record.Salt, record.Hash)
-		case strings.HasPrefix(u.Password, "scrypt:v1:"):
+		case strings.HasPrefix(u.Password, "scrypt:v1:"), strings.HasPrefix(u.Password, "scrypt$"):
 			hash = u.Password
 		case u.Password != "":
 			hash = "$java-hashcode$" + u.Password

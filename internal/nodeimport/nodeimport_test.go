@@ -30,6 +30,7 @@ func TestImportNodeDirectory(t *testing.T) {
 	}
 	write(t, dir, "users.json", `{
 		"admin": {"username":"admin","password":"scrypt:v1:c0ffeeda000102030405060708090a0b:26ef","role":"admin","createdAt":1700000000000,"twoFactorEnabled":true,"twoFactorSecret":"JBSWY3DPEHPK3PXP","goAuthKey":"id:abc"},
+		"modern": {"username":"modern","password":"scrypt$AQIDBAUGBwgJCgsMDQ4PEA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","role":"user"},
 		"old": {"password":"-5a3f","role":"user","createdAt":"2024-01-02T03:04:05Z"},
 		"ghost": {"password":"x","role":"owner"}
 	}`)
@@ -49,15 +50,18 @@ func TestImportNodeDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(snap.Users) != 2 || len(warnings) != 2 {
+	if len(snap.Users) != 3 || len(warnings) != 2 {
 		t.Fatalf("users %d warnings %q", len(snap.Users), warnings)
 	}
 	admin := snap.Users[0]
 	if admin.PasswordHash != "$pbkdf2-sha256$i=310000$c2FsdA$aGFzaA" || admin.TOTPSecret == "" {
 		t.Fatalf("admin password or 2FA not carried over: %+v", admin)
 	}
-	if snap.Users[1].PasswordHash != "$java-hashcode$-5a3f" || snap.Users[1].CreatedAt != 1704164645000 {
-		t.Fatalf("legacy user: %+v", snap.Users[1])
+	if snap.Users[1].Username != "modern" || !strings.HasPrefix(snap.Users[1].PasswordHash, "scrypt$") {
+		t.Fatalf("modern scrypt$ user: %+v", snap.Users[1])
+	}
+	if snap.Users[2].PasswordHash != "$java-hashcode$-5a3f" || snap.Users[2].CreatedAt != 1704164645000 {
+		t.Fatalf("legacy user: %+v", snap.Users[2])
 	}
 	if s := snap.Settings; s.AdminPath != "panel" || s.OpenMusicAuth || s.MonitorInterval != 60 || s.WebhookHeaders["X"] != "1" {
 		t.Fatalf("settings: %+v", s)
