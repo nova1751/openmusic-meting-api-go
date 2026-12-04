@@ -1,21 +1,21 @@
 # OpenMusic Meting API Go
 
-[OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) 的 Go 移植版，原生接入网易云、QQ 音乐、酷狗和汽水音乐。可选的 Node.js 兼容服务保留原版后台及其工作流。
+[OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) 的 Go 移植版，原生接入网易云、QQ 音乐、酷狗和汽水音乐。服务是一个静态二进制文件：状态保存在内嵌的 SQLite 数据库中，管理后台也编译进二进制。
 
 [English](./README.md) · [发行版本](https://github.com/nova1751/openmusic-meting-api-go/releases) · [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)
 
-## 部署模式
+## 功能
 
-| 功能 | 独立 Go | Go + Node.js 兼容部署 |
-| --- | --- | --- |
-| 网易云歌曲、歌单、专辑、搜索、歌手、电台、封面、普通及结构化歌词 | Go | Go |
-| 四平台曲库、取链和漫游 | Go，取链和漫游依赖授权账号与上游配置 | Node.js |
-| 房间私有音乐和漫游 | Go | Node.js |
-| 汽水音频源信息、解密和范围读取 | Go | Node.js |
-| Cookie 管理、扫码、API Token、双重验证和快照 | 原生后台，汽水扫码需要 Chromium 和 SDK 资源 | 原版后台 |
-| 交互式验证、多用户、共享账号、监测和 Webhook | Go，验证需要 Chromium 和上游实际下发的挑战 | Node.js |
-| OpenMusic 令牌和请求签名 | Go | 使用原 Node.js 令牌和签名设置 |
-| 存活与就绪检查 | `/livez` 和 `/readyz` | `/livez` 和 `/readyz` |
+| 功能 | 说明 |
+| --- | --- |
+| 网易云歌曲、歌单、专辑、搜索、歌手、电台、封面、普通及结构化歌词 | |
+| 四平台曲库、取链和漫游 | 取链依赖授权账号，汽水还需要签名服务 |
+| 房间私有音乐和漫游 | |
+| 汽水音频源信息、解密和范围读取 | |
+| 管理后台：音源账号、扫码登录、API Token、多用户与角色、双重验证、共享账号、监测、Webhook 和备份 | 汽水扫码和交互式验证需要 Chromium |
+| OpenMusic 令牌和请求签名 | |
+| 一次性导入 OpenMusic-Meting-API（Node.js）数据目录 | 见 [从 Node.js 迁移](#从-nodejs-迁移) |
+| 存活与就绪检查 | `/livez` 和 `/readyz` |
 
 ## 快速开始
 
@@ -92,7 +92,12 @@ PY
 
 ### 配置
 
-独立模式下，播放和私人漫游可通过 `NETEASE_ACCOUNTS_FILE` 读取网易云账号凭证。将凭证保存在 JSON 文件中，在 Unix 上将文件权限设为 `0600`。`membership` 按实际会员档位填写 `free`、`vip` 或 `svip`，播放权益由网易云校验。最多可为一个账号启用 `fmPriority`。
+服务有两种保存状态的方式。
+
+- **账号文件**，适合无状态部署：设置 `METING_API_TOKEN`，并用 `NETEASE_ACCOUNTS_FILE` 等 `*_ACCOUNTS_FILE` 变量指向 JSON 文件。服务不写磁盘。
+- **数据目录**，适合其他情况：设置 `METING_DATA_DIR`。账号、API Token、后台用户和设置保存在该目录的 SQLite 数据库中，通过管理后台维护。
+
+两种方式不能同时使用。使用账号文件时，`membership` 按实际会员档位填写 `free`、`vip` 或 `svip`，播放权益由平台校验。每个文件最多一个账号启用 `fmPriority`。在 Unix 上将文件权限设为 `0600`。
 
 ```json
 [
@@ -100,75 +105,82 @@ PY
 ]
 ```
 
-QQ、酷狗、汽水使用同样的数组格式，分别由 TENCENT_ACCOUNTS_FILE、
-KUGOU_ACCOUNTS_FILE 和 QISHUI_ACCOUNTS_FILE 加载。汽水取链沿用旧配置中的
-签名服务，也可通过 QISHUI_SIGNER_URL 设置。
+QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE` 和 `QISHUI_ACCOUNTS_FILE` 加载。
 
 | 环境变量 | 默认值 | 用途 |
 | --- | --- | --- |
 | `PORT` | `3000` | 未设置 `LISTEN_ADDR` 时使用的端口 |
-| `LISTEN_ADDR` | `127.0.0.1:$PORT` | 完整监听地址。容器内使用 `:3000`。 |
-| `METING_API_TOKEN` | 独立模式必填，或使用旧令牌 | 至少 32 个非空白字符的 API 令牌 |
-| `OPENMUSIC_AUTH_ENABLED` | `true` | 独立模式是否要求签名断言。设为 `false` 后仍校验 Bearer 令牌。 |
-| `NETEASE_ACCOUNTS_FILE` | 未设置 | 独立模式启动时加载的账号 JSON 文件 |
-| `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台账号文件 |
-| `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务地址，已保存的旧配置优先 |
+| `LISTEN_ADDR` | `127.0.0.1:$PORT` | 完整监听地址。容器镜像设为 `:3000`。管理后台和网站网关要求回环地址。 |
+| `METING_API_TOKEN` | 未设置 | 至少 32 个非空白字符的固定 API 令牌。设置了 `METING_DATA_DIR` 时可选，后台创建的 Token 与它同时有效。两者都没有时 `/api` 拒绝所有请求；此时只有启用管理后台才能启动，以便创建 Token。 |
+| `OPENMUSIC_AUTH_ENABLED` | 后台设置，否则为 `true` | 是否要求签名断言。设置后优先于后台设置。设为 `false` 后仍校验 Bearer 令牌。 |
+| `METING_DATA_DIR` | 未设置 | 保存数据库、凭据密钥、备份和汽水音频缓存的目录 |
+| `METING_IMPORT_NODE_DIR` | 未设置 | 首次启动且数据库为空时导入的 Node.js 数据目录，只读不写。需要同时设置 `METING_DATA_DIR`。 |
+| `METING_COOKIE_KEY_FILE` | `<数据目录>/cookie-encryption.key`，首次启动时生成 | 凭据加密密钥文件，内容为 32 字节的 hex 或 base64 |
+| `METING_COOKIE_ENCRYPTION_KEY` | 未设置 | 通过环境变量提供同一密钥；优先于密钥文件，不进入备份。密钥与创建数据库时的不一致时，服务拒绝启动。 |
+| `METING_NATIVE_ADMIN` | `false` | 启用管理后台。需要 `METING_DATA_DIR`、HTTPS `PUBLIC_BASE_URL` 和回环 `LISTEN_ADDR`。 |
+| `ADMIN_USERNAME`、`ADMIN_PASSWORD` | `admin`、未设置 | 数据库中没有用户时创建第一个管理员，密码至少 8 个字符 |
+| `NETEASE_ACCOUNTS_FILE` | 未设置 | 账号文件模式的网易云账号 |
+| `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台的账号文件 |
+| `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务的后备地址；后台保存的值优先 |
 | `QISHUI_SECURITY_ASSETS_DIR`、`QISHUI_CHROMIUM_PATH` | 未设置 | 汽水扫码的已有 SDK 目录和可选 Chromium 路径 |
-| `METING_NODE_DATA_DIR` | 未设置 | 只读加载旧 Node 数据目录中的加密账号；不能与独立账号文件同时使用 |
-| `METING_COOKIE_KEY_FILE` | 旧数据目录内的密钥文件 | 旧版 Cookie 加密密钥路径 |
-| `METING_COOKIE_ENCRYPTION_KEY` | 未设置 | 旧版使用的环境变量密钥；优先于密钥文件 |
-| `METING_NODE_TOKEN_NAME` | 未设置 | 未设置 `METING_API_TOKEN` 时读取指定名称的旧 Token；撤销后请求立即失败 |
-| `METING_NATIVE_ADMIN` | `false` | 启用原生管理页；API 必须只监听回环地址 |
 | `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关 JSON 配置文件 |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | 网站网关监听地址；只允许回环地址 |
 | `MUSIC_ORIGIN_SECRET` | 未设置 | 网站网关与可信边缘代理共享的密钥，至少 32 字节 |
 | `PUBLIC_BASE_URL` | 当前请求的协议和主机 | 生成资源链接时使用的公开基址，可包含子路径。 |
-| `REQUEST_TIMEOUT` | `45s` | Go 处理请求的总时限 |
+| `REQUEST_TIMEOUT` | `45s` | 每个 API 请求的总时限 |
 | `NETEASE_DJ_PAGE_DELAY_MS` | `400` | 网易云电台分页请求之间的间隔，单位为毫秒 |
-| `LEGACY_URL` | 未设置 | 可选 Node.js 服务的内网地址 |
-| `LEGACY_BRIDGE_KEY` | 未设置 | Go 服务与 Node.js 桥接服务共用的内部密钥 |
 
-`METING_NATIVE_ADMIN=true` 需要 HTTPS 公共源站、回环监听和含现有管理员的
-旧数据副本。全新部署可用 ADMIN_PASSWORD 和可选的 ADMIN_USERNAME 初始化。登录兼容旧版和 scrypt 密码。QQ 续期需要原 Cookie 中的设备档案和续期凭据。
-汽水扫码与二次验证依赖 Chromium 和现有 SDK 资源。QQ 官方验证窗口也需要 Chromium。
-这两种交互式验证和会员取链需要使用实际账号验收，详见迁移指南。
+`LEGACY_URL`、`LEGACY_BRIDGE_KEY`、`METING_NODE_DATA_DIR` 和 `METING_NODE_TOKEN_NAME` 属于已删除的 Node.js 兼容模式。设置了其中任意一个时，服务拒绝启动并提示替代方式。
 
-首次登录生成独立的 Go 密码文件。回滚使用旧 Node 用户文件中的密码。
-每个数据目录同一时间由一个进程写入。
+### 数据目录与管理后台
 
-原生管理页遵循旧数据中的备份开关：启动时、账号状态变更后和本地每天零点创建
-受限权限快照，最近 7 份保存在 `go-native-backups`。如果 Cookie 密钥通过
-环境变量注入，必须单独安全备份环境配置。
+`METING_DATA_DIR` 中包含：
 
-网站网关仅允许配置中的歌单、专辑和相应媒体 ID，并校验来源密钥及 Origin。
-仍需在边缘代理实施限流；Origin 可被非浏览器客户端伪造，公开播放链接也可能
-被复制。配置与安全边界见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
+| 路径 | 内容 |
+| --- | --- |
+| `meting.db` | SQLite 数据库（WAL 模式）。音源凭据用 AES-256-GCM 加密，API Token 只保存 SHA-256 摘要，密码使用 Argon2id。 |
+| `cookie-encryption.key` | 凭据密钥；未另行配置时以 `0600` 权限生成 |
+| `backups/<时间>/` | 数据库的一致性快照及密钥文件副本，保留最近 7 份 |
+| `qishui-audio-cache/` | 有容量上限的汽水解密音频缓存 |
 
-## Node.js 兼容部署
+同一数据目录同一时间只能由一个进程使用。后台设置中开启备份后，服务在启动时、账号/Token/用户变更后以及本地每天零点后创建快照。密钥通过 `METING_COOKIE_ENCRYPTION_KEY` 提供时，需要单独备份环境配置。
 
-将 `.env.example` 复制为 `.env`，用 `openssl rand -hex 32` 生成随机值填入 `LEGACY_BRIDGE_KEY`。如果使用全新的数据目录，还要填写 `ADMIN_PASSWORD`。
+管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。QQ 续期需要已保存的设备档案和续期凭据。Chromium 和汽水 SDK 资源的说明见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
+
+网站网关仅允许配置中的歌单、专辑和相应媒体 ID，并校验来源密钥及 Origin。仍需在边缘代理实施限流；Origin 可被非浏览器客户端伪造，公开播放链接也可能被复制。
+
+## 从 Node.js 迁移
+
+将 `METING_IMPORT_NODE_DIR` 指向 OpenMusic-Meting-API 数据目录的副本。数据库为空时首次启动会导入管理员（含双重验证）、音源账号、API Token、设置和监测记录，并在日志中输出汇总和被跳过的条目。之后启动时数据库已有数据，导入自动跳过，因此该变量可以一直保留。原密码继续可用，下次登录时改用 Argon2id 重新哈希；原 API Token 继续有效。
+
+导入只读取 Node.js 目录，Go 服务也不会回写。切换后的改动只存在于 SQLite 中，回滚到 Node.js 只能回到导入前的数据。备份、验收、切换和回滚步骤见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
+
+## Docker Compose
+
+`compose.yaml` 启动带数据卷和管理后台的服务。管理后台要求回环监听，因此容器使用 host 网络，监听 `127.0.0.1:$PORT`，由宿主机上的 TLS 反向代理对外提供服务。host 网络需要 Linux，或开启了 host 网络功能的 Docker Desktop。
 
 ```sh
 cp .env.example .env
-# 启动前填好 .env。
+# 启动前设置 PUBLIC_BASE_URL 和 ADMIN_PASSWORD。
 docker compose up -d --build --wait
 curl -fsS http://127.0.0.1:3000/readyz
 ```
 
-Compose 将 Go 服务映射到 `127.0.0.1:3000`。原管理后台默认位于 `http://127.0.0.1:3000/admin`，继续负责令牌、Cookie 和授权设置。同一 Compose 网络内的容器可以通过 `http://meting:3000` 访问 Go 服务。
+首次启动时导入 Node.js 数据目录：准备一份 UID 65532 可读的副本，在 `.env` 中设置 `NODE_DATA_COPY`，再叠加导入配置。
 
-已有部署的备份、并行验证、切流和回滚步骤见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
-
-若已有上游 Node.js 服务，只设置 `LEGACY_URL` 即可启用反向代理。要由 Go 处理其支持的网易云公开请求，请在 Node.js 服务运行 `compat/bridge.mjs`，并为两个服务设置相同的 `LEGACY_BRIDGE_KEY`。Node.js 服务应部署在 Go 可以访问的私有网络内。
+```sh
+docker compose -f compose.yaml -f compose.import.yaml up -d --build --wait
+docker compose logs meting | grep -i import
+```
 
 ## 预编译发行包与容器镜像
 
 [GitHub Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) 提供 Linux、macOS 和 Windows 的 AMD64、ARM64 发行包。将发行包和 `SHA256SUMS` 下载到同一目录，在有 GNU coreutils 的环境中运行 `sha256sum -c --ignore-missing SHA256SUMS` 校验。解压后可运行 `meting --version` 确认版本。
 
-发行页还提供 Linux AMD64 和 ARM64 的 Go 容器归档。按 `SHA256SUMS.docker` 校验后，用 `docker load -i <归档文件>` 导入。要从 GHCR 部署同版本的 Go 和 Node.js 镜像，先按上节配置 `.env`，再设置版本。
+发行页还提供 Linux AMD64 和 ARM64 的容器归档。按 `SHA256SUMS.docker` 校验后，用 `docker load -i <归档文件>` 导入。要从 GHCR 部署同版本的镜像，先按上节配置 `.env`，再设置版本。
 
 ```sh
-export METING_VERSION=v0.1.0
+export METING_VERSION=<发行标签>
 docker compose -f compose.yaml -f compose.release.yaml pull
 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait
 ```
@@ -181,10 +193,43 @@ GHCR 容器包为私有时，需要登录后才能拉取。公开包支持匿名
 go vet ./...
 go test -race ./...
 go build ./cmd/meting
-node --check compat/bridge.mjs
 ```
 
-发布工作流根据版本标签构建并校验发行包，然后发布两张 Linux 容器镜像。本地构建 Docker 归档需要支持 Docker 导出器的 Buildx 构建器。
+SQLite 驱动是纯 Go 实现（`modernc.org/sqlite`），构建保持 `CGO_ENABLED=0`。修改表结构时在 `internal/store/migrations`
+中新增带编号的文件，已发布的迁移文件不能修改。
+
+### 管理后台前端
+
+原生管理后台位于 `web/admin`（React、Vite、Tailwind CSS、shadcn/ui 和 TanStack Query）。构建产物
+`internal/nativeadmin/ui/dist` 不提交到仓库，由 CI、Dockerfile 和 `scripts/build-release.sh` 临时构建并嵌入二进制文件。
+未构建前端时 `go build` 依然可用，但管理页面会返回 `503 admin UI is not built`；本地开发请使用下面的 Vite 开发服务器。
+
+```sh
+cd web/admin
+pnpm install
+pnpm run lint
+pnpm test
+pnpm run build   # 仅在需要本地自包含二进制时执行；输出到 ../../internal/nativeadmin/ui/dist
+```
+
+管理接口的契约只在 Go 的 `internal/adminapi` 中定义一次。修改后重新生成 TypeScript 类型并提交；类型过期时 CI 会失败。
+
+```sh
+go generate ./internal/adminapi   # 输出到 web/admin/src/lib/api-types.ts
+```
+
+日常开发时，先以 `METING_NATIVE_ADMIN=true` 运行 `meting`，再启动 Vite 开发服务器。它把 `/admin/api` 和 `/admin/qr`
+请求代理到 `ADMIN_BACKEND`，并把 `Origin` 改为 `ADMIN_ORIGIN`（必须与 `PUBLIC_BASE_URL` 相同）。然后打开 `http://localhost:5173/admin/`。
+
+```sh
+ADMIN_BACKEND=http://127.0.0.1:3000 ADMIN_ORIGIN=https://music.example.com pnpm dev
+```
+
+`web/admin/src/components/ui` 下的基础组件来自 shadcn/ui 官方 registry，请用 `pnpm dlx shadcn@latest add <组件名>`
+添加或更新，不要手工修改。唯一的本地改动是 Select 下拉层上的 CSP `nonce`。如果 CLI 生成了
+`import { cn } from "cn"`，请改为 `@/lib/utils`，不要安装无关的 `cn` 包。
+
+发布工作流根据版本标签构建并校验发行包，然后发布多架构 Linux 容器镜像。本地构建 Docker 归档需要支持 Docker 导出器的 Buildx 构建器。
 
 ```sh
 ./scripts/build-release.sh v0.1.0
@@ -198,4 +243,4 @@ Go 移植版由 [nova1751](https://github.com/nova1751) 维护，沿用了 [Open
 
 ## 许可证
 
-Go 实现采用 [MIT 许可证](./LICENSE)。可选的 Node.js 兼容镜像包含上游从 Folia 派生的 QRC 实现，继续保留其 [AGPL-3.0 许可证和署名](./NOTICE.md)。
+Go 实现采用 [MIT 许可证](./LICENSE)。第三方许可证见 [NOTICE.md](./NOTICE.md)。

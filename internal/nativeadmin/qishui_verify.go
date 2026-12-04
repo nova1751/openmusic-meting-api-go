@@ -20,11 +20,11 @@ func (a *Admin) qishuiAsset(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method != http.MethodGet || a.qishui == nil {
+	if r.Method != http.MethodGet || a.QishuiQR == nil {
 		http.NotFound(w, r)
 		return
 	}
-	data := a.qishui.VerificationAsset(name)
+	data := a.QishuiQR.VerificationAsset(name)
 	if len(data) == 0 {
 		http.NotFound(w, r)
 		return
@@ -41,7 +41,7 @@ func (a *Admin) qishuiAsset(w http.ResponseWriter, r *http.Request) {
 
 func (a *Admin) qishuiVerify(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Origin") != "null" {
-		reject(w, 403, "验证窗口来源无效")
+		writeError(w, 403, "验证窗口来源无效")
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "null")
@@ -52,20 +52,21 @@ func (a *Admin) qishuiVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		reject(w, 405, "请求方法无效")
+		writeError(w, 405, "请求方法无效")
 		return
 	}
 	var input struct {
 		Key     string
 		Request qishui.VerificationRequest
 	}
-	if decode(r, &input) != nil || len(input.Key) != 43 {
-		reject(w, 400, "验证请求无效")
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if decodeJSON(r, &input) != nil || len(input.Key) != 43 {
+		writeError(w, 400, "验证请求无效")
 		return
 	}
 	s := a.lockQishuiChallenge(input.Key)
 	if s == nil {
-		reject(w, 401, "验证会话已过期")
+		writeError(w, 401, "验证会话已过期")
 		return
 	}
 	defer s.mu.Unlock()
@@ -83,30 +84,22 @@ func (a *Admin) qishuiVerify(w http.ResponseWriter, r *http.Request) {
 		status, err = s.qishuiQR.VerificationComplete(ctx)
 		data = map[string]string{"status": status}
 	default:
-		reject(w, 404, "接口不存在")
+		writeError(w, 404, "接口不存在")
 		return
 	}
 	if err != nil {
-		reject(w, 502, "汽水二次验证失败，请重新扫码")
+		writeError(w, 502, "汽水二次验证失败，请重新扫码")
 		return
 	}
-	reply(w, 200, map[string]any{"success": true, "data": data})
+	reply(w, http.StatusOK, map[string]any{"data": data})
 }
 
 // lockQishuiChallenge returns a locked session. The management cookie stays
 // outside the sandbox. Its verification key is scoped to that QR context.
 func (a *Admin) lockQishuiChallenge(value string) *session {
-	a.mu.Lock()
-	candidates := make([]*session, 0, len(a.sessions))
-	for _, s := range a.sessions {
-		if time.Now().Before(s.expires) {
-			candidates = append(candidates, s)
-		}
-	}
-	a.mu.Unlock()
-	for _, s := range candidates {
+	for _, s := range a.sessions.all() {
 		s.mu.Lock()
-		if s.qishuiQR != nil && equal(s.qishuiVerifyKey, value) {
+		if s.qishuiQR != nil && s.qishuiVerifyKey != "" && equal(s.qishuiVerifyKey, value) {
 			return s
 		}
 		s.mu.Unlock()

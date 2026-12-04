@@ -7,5 +7,9 @@
 !cmd/**
 !internal/
 !internal/**
-!compat/
-!compat/bridge.mjs
+!web/
+!web/admin/
+!web/admin/**
+web/admin/node_modules
+web/admin/*.tsbuildinfo
+internal/nativeadmin/ui/dist

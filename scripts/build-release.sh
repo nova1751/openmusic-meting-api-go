@@ -13,6 +13,11 @@ output_dir="$(cd -- "${2:-"$project_dir/dist"}" && pwd)"
 build_dir="$(mktemp -d)"
 trap 'rm -rf -- "$build_dir"' EXIT
 cd -- "$project_dir"
+# The admin UI is embedded at compile time; never ship a binary without it.
+if [[ ! -f internal/nativeadmin/ui/dist/index.html ]]; then
+    printf 'Admin UI is not built; run "pnpm install --frozen-lockfile && pnpm run build" in web/admin first.\n' >&2
+    exit 1
+fi
 
 assets=()
 for os in linux darwin windows; do

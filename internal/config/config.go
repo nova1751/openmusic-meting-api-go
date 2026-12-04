@@ -13,20 +13,21 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 )
 
 type Config struct {
-	Addr               string
-	PublicBase         *url.URL
-	LegacyURL          *url.URL
-	BridgeKey          string
-	Token              string
-	RequireAssertion   bool
-	StoredAuthSetting  bool
+	Addr       string
+	PublicBase *url.URL
+	// Token is the API token from the environment; stored tokens may add more.
+	Token            string
+	RequireAssertion bool
+	// AssertionFromEnv is true when OPENMUSIC_AUTH_ENABLED fixes RequireAssertion.
+	AssertionFromEnv bool
+	// Accounts come from the *_ACCOUNTS_FILE variables when there is no data directory.
 	Accounts           map[string][]music.Account
 	QishuiSigner       string
+	LoudnessURL        string
 	QishuiAssetsDir    string
 	QishuiChromiumPath string
 	RequestTimeout     time.Duration
@@ -34,26 +35,47 @@ type Config struct {
 	SiteGatewayConfig  string
 	SiteGatewayAddr    string
 	SiteGatewaySecret  string
-	NodeDataDir        string
-	NodeTokenName      string
-	CookieKeyFile      string
-	CookieKeyValue     string
-	NativeAdmin        bool
+	// DataDir holds the SQLite database, the credential key and backups.
+	DataDir string
+	// ImportNodeDir is a Node.js data directory loaded once into an empty database.
+	ImportNodeDir  string
+	CookieKeyFile  string
+	CookieKeyValue string
+	NativeAdmin    bool
+	AdminUsername  string
+	AdminPassword  string
+}
+
+// removed lists variables of the Node.js compatibility mode, which no longer exists.
+var removed = map[string]string{
+	"LEGACY_URL":             "the Node.js compatibility mode was removed; run the Go service on its own",
+	"LEGACY_BRIDGE_KEY":      "the Node.js compatibility mode was removed; run the Go service on its own",
+	"METING_NODE_DATA_DIR":   "set METING_DATA_DIR for the new database and METING_IMPORT_NODE_DIR to import the Node data once",
+	"METING_NODE_TOKEN_NAME": "stored API tokens are imported with METING_IMPORT_NODE_DIR and all remain valid",
+	"ADMIN_PATH":             "the admin path is now a setting in the admin (imported from the Node.js config.json); remove the variable and change it there",
 }
 
 func Load() (Config, error) {
+	for name, hint := range removed {
+		if os.Getenv(name) != "" {
+			return Config{}, fmt.Errorf("%s is no longer supported: %s", name, hint)
+		}
+	}
 	cfg := Config{
 		Addr: os.Getenv("LISTEN_ADDR"), Token: strings.TrimSpace(os.Getenv("METING_API_TOKEN")),
-		BridgeKey: os.Getenv("LEGACY_BRIDGE_KEY"), RequireAssertion: true,
-		RequestTimeout: 45 * time.Second, DJPageDelay: 400 * time.Millisecond,
+		RequireAssertion: true, RequestTimeout: 45 * time.Second, DJPageDelay: 400 * time.Millisecond,
 		SiteGatewayConfig: os.Getenv("METING_SITE_GATEWAY_CONFIG"),
 		SiteGatewayAddr:   os.Getenv("METING_SITE_GATEWAY_ADDR"),
 		SiteGatewaySecret: os.Getenv("MUSIC_ORIGIN_SECRET"),
-		NodeDataDir:       os.Getenv("METING_NODE_DATA_DIR"), CookieKeyFile: os.Getenv("METING_COOKIE_KEY_FILE"),
+		DataDir:           os.Getenv("METING_DATA_DIR"), ImportNodeDir: os.Getenv("METING_IMPORT_NODE_DIR"),
+		CookieKeyFile:      os.Getenv("METING_COOKIE_KEY_FILE"),
 		CookieKeyValue:     os.Getenv("METING_COOKIE_ENCRYPTION_KEY"),
 		QishuiAssetsDir:    os.Getenv("QISHUI_SECURITY_ASSETS_DIR"),
 		QishuiChromiumPath: os.Getenv("QISHUI_CHROMIUM_PATH"),
 		QishuiSigner:       strings.TrimSpace(os.Getenv("QISHUI_SIGNER_URL")),
+		LoudnessURL:        strings.TrimSpace(os.Getenv("LOUDNESS_SERVICE_URL")),
+		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
+		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
 	}
 	if cfg.Addr == "" {
 		port := os.Getenv("PORT")
@@ -63,53 +85,31 @@ func Load() (Config, error) {
 		cfg.Addr = net.JoinHostPort("127.0.0.1", port)
 	}
 	var err error
-	cfg.PublicBase, err = parseURL("PUBLIC_BASE_URL", true)
-	if err != nil {
+	if cfg.PublicBase, err = parseURL("PUBLIC_BASE_URL"); err != nil {
 		return cfg, err
 	}
-	cfg.LegacyURL, err = parseURL("LEGACY_URL", false)
-	if err != nil {
-		return cfg, err
+	if cfg.Token != "" && (len(cfg.Token) < 32 || strings.ContainsAny(cfg.Token, " \r\n\t")) {
+		return cfg, errors.New("METING_API_TOKEN needs at least 32 characters without whitespace")
 	}
-	if cfg.LegacyURL == nil && cfg.Token == "" && cfg.NodeDataDir != "" && os.Getenv("METING_NODE_TOKEN_NAME") != "" {
-		cfg.NodeTokenName = os.Getenv("METING_NODE_TOKEN_NAME")
-		cfg.Token, err = migrate.Token(cfg.NodeDataDir, cfg.NodeTokenName)
-		if err != nil {
-			return cfg, err
-		}
+	if cfg.Token == "" && cfg.DataDir == "" {
+		return cfg, errors.New("set METING_API_TOKEN, or METING_DATA_DIR to use tokens created in the admin")
 	}
-	if cfg.BridgeKey != "" && (cfg.LegacyURL == nil || len(cfg.BridgeKey) < 32 ||
-		strings.ContainsAny(cfg.BridgeKey, "\r\n") || strings.TrimSpace(cfg.BridgeKey) != cfg.BridgeKey) {
-		return cfg, errors.New("LEGACY_BRIDGE_KEY requires LEGACY_URL and at least 32 characters without surrounding whitespace")
-	}
-	if cfg.LegacyURL == nil {
-		validToken := len(cfg.Token) >= 32 && !strings.ContainsAny(cfg.Token, " \r\n\t")
-		if !validToken && cfg.Token == "" && cfg.NodeDataDir != "" {
-			validToken, err = migrate.HasTokens(cfg.NodeDataDir)
-			if err != nil {
-				return cfg, err
-			}
-		}
-		if !validToken {
-			return cfg, errors.New("standalone mode requires METING_API_TOKEN or an existing stored API token")
-		}
+	if cfg.ImportNodeDir != "" && cfg.DataDir == "" {
+		return cfg, errors.New("METING_IMPORT_NODE_DIR needs METING_DATA_DIR for the new database")
 	}
 	if value := os.Getenv("OPENMUSIC_AUTH_ENABLED"); value != "" {
-		cfg.RequireAssertion, err = strconv.ParseBool(value)
-		if err != nil {
+		if cfg.RequireAssertion, err = strconv.ParseBool(value); err != nil {
 			return cfg, errors.New("invalid OPENMUSIC_AUTH_ENABLED")
 		}
-	} else {
-		cfg.StoredAuthSetting = cfg.NodeDataDir != ""
+		cfg.AssertionFromEnv = true
 	}
 	if value := os.Getenv("METING_NATIVE_ADMIN"); value != "" {
-		cfg.NativeAdmin, err = strconv.ParseBool(value)
-		if err != nil {
+		if cfg.NativeAdmin, err = strconv.ParseBool(value); err != nil {
 			return cfg, errors.New("invalid METING_NATIVE_ADMIN")
 		}
 	}
-	if cfg.NativeAdmin && (cfg.NodeDataDir == "" || cfg.LegacyURL != nil || cfg.PublicBase == nil) {
-		return cfg, errors.New("native admin requires METING_NODE_DATA_DIR, PUBLIC_BASE_URL and standalone mode")
+	if cfg.NativeAdmin && (cfg.DataDir == "" || cfg.PublicBase == nil || cfg.PublicBase.Scheme != "https") {
+		return cfg, errors.New("the native admin needs METING_DATA_DIR and an HTTPS PUBLIC_BASE_URL")
 	}
 	if value := os.Getenv("REQUEST_TIMEOUT"); value != "" {
 		cfg.RequestTimeout, err = time.ParseDuration(value)
@@ -124,43 +124,28 @@ func Load() (Config, error) {
 		}
 		cfg.DJPageDelay = time.Duration(ms) * time.Millisecond
 	}
-	if cfg.NativeAdmin && os.Getenv("ADMIN_PASSWORD") != "" {
-		if err := os.MkdirAll(cfg.NodeDataDir, 0700); err != nil {
-			return cfg, fmt.Errorf("create native data directory: %w", err)
+	cfg.Accounts = make(map[string][]music.Account)
+	for _, platform := range []string{"netease", "tencent", "kugou", "qishui"} {
+		name := strings.ToUpper(platform) + "_ACCOUNTS_FILE"
+		path := os.Getenv(name)
+		if path != "" && cfg.DataDir != "" {
+			return cfg, fmt.Errorf("%s cannot be combined with METING_DATA_DIR; add the accounts in the admin instead", name)
+		}
+		if cfg.Accounts[platform], err = accounts(path, name); err != nil {
+			return cfg, err
 		}
 	}
-	if cfg.LegacyURL != nil && cfg.NodeDataDir != "" {
-		return cfg, errors.New("METING_NODE_DATA_DIR is only available in standalone mode")
-	}
-	if cfg.LegacyURL == nil {
-		cfg.Accounts = make(map[string][]music.Account)
-		for _, platform := range []string{"netease", "tencent", "kugou", "qishui"} {
-			name := strings.ToUpper(platform) + "_ACCOUNTS_FILE"
-			path := os.Getenv(name)
-			if cfg.NodeDataDir != "" && path != "" {
-				return cfg, errors.New("METING_NODE_DATA_DIR cannot be combined with separate account files")
-			}
-			cfg.Accounts[platform], err = accounts(path, name)
-			if err != nil {
-				return cfg, err
-			}
-		}
-		if cfg.NodeDataDir != "" {
-			cfg.Accounts, err = migrate.Accounts(cfg.NodeDataDir, cfg.CookieKeyFile, cfg.CookieKeyValue)
-		}
-	}
-	return cfg, err
+	return cfg, nil
 }
 
-func parseURL(variable string, allowPrefix bool) (*url.URL, error) {
+func parseURL(variable string) (*url.URL, error) {
 	raw := strings.TrimSpace(os.Getenv(variable))
 	if raw == "" {
 		return nil, nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
-		u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") ||
-		(!allowPrefix && u.Path != "" && u.Path != "/") {
+		u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return nil, fmt.Errorf("invalid %s", variable)
 	}
 	u.Path = strings.TrimRight(u.Path, "/")

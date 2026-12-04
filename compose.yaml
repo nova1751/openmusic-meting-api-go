@@ -1,46 +1,33 @@
+# The admin only accepts a loopback listener, so the service shares the host
+# network and listens on 127.0.0.1. Put a TLS reverse proxy on the host in front
+# of it. Host networking requires Linux, or Docker Desktop with host networking
+# turned on.
 services:
   meting:
     build:
       context: .
+    network_mode: host
     environment:
-      LEGACY_URL: http://legacy:3000
-      LEGACY_BRIDGE_KEY: ${LEGACY_BRIDGE_KEY:?Set LEGACY_BRIDGE_KEY to a random 32-character or longer value}
-      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
-    ports:
-      - "127.0.0.1:${PORT:-3000}:3000"
-    depends_on:
-      legacy:
-        condition: service_healthy
+      LISTEN_ADDR: 127.0.0.1:${PORT:-3000}
+      METING_DATA_DIR: /data
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set PUBLIC_BASE_URL to the public HTTPS address}
+      METING_NATIVE_ADMIN: ${METING_NATIVE_ADMIN:-true}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      METING_API_TOKEN: ${METING_API_TOKEN:-}
+      # Only when the key lives in .env (e.g. carried over from Node.js). The
+      # database stays sealed with it, so keep it set after an import.
+      METING_COOKIE_ENCRYPTION_KEY: ${METING_COOKIE_ENCRYPTION_KEY:-}
+      QISHUI_SIGNER_URL: ${QISHUI_SIGNER_URL:-}
+      LOUDNESS_SERVICE_URL: ${LOUDNESS_SERVICE_URL:-}
+    volumes:
+      - "${METING_DATA_PATH:-meting-data}:/data"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/readyz"]
+      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:${PORT:-3000}/readyz"]
       interval: 15s
       timeout: 4s
       retries: 5
 
-  legacy:
-    build:
-      context: .
-      dockerfile: compat/Dockerfile
-    environment:
-      LEGACY_BRIDGE_KEY: ${LEGACY_BRIDGE_KEY:?Set LEGACY_BRIDGE_KEY to a random 32-character or longer value}
-      ADMIN_PATH: ${ADMIN_PATH:-admin}
-      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      QISHUI_SIGNER_URL: ${QISHUI_SIGNER_URL:-}
-      LOUDNESS_SERVICE_URL: ${LOUDNESS_SERVICE_URL:-}
-      METING_COOKIE_ENCRYPTION_KEY: ${METING_COOKIE_ENCRYPTION_KEY:-}
-      METING_COOKIE_KEY_FILE: ${METING_COOKIE_KEY_FILE:-}
-      OVERSEAS: ${OVERSEAS:-}
-    user: "${LEGACY_UID:-1010}:${LEGACY_GID:-1010}"
-    volumes:
-      - "${LEGACY_DATA_DIR:-legacy-data}:/app/data"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
-      interval: 10s
-      timeout: 3s
-      retries: 6
-
 volumes:
-  legacy-data:
+  meting-data:

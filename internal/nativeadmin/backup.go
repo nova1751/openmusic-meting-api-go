@@ -2,159 +2,117 @@ package nativeadmin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
-	"strings"
+	"slices"
 	"time"
 )
 
-var backupFiles = []string{
-	"cookies.json", "users.json", "api_tokens.json", "config.json", "security.json",
-	"logs.json", "api_logs.json", "monitor_logs.json", "go-admin-auth.json",
+const (
+	backupsKept  = 7
+	backupLayout = "2006-01-02T15-04-05.000"
+)
+
+// requestBackup asks RunBackups for a snapshot soon; requests made while one
+// is pending are merged.
+func (a *Admin) requestBackup() {
+	select {
+	case a.backups <- struct{}{}:
+	default:
+	}
 }
 
-func copyBackupFile(source, destination string, required bool) error {
-	info, err := os.Lstat(source)
-	if errors.Is(err, os.ErrNotExist) && !required {
-		return nil
+// RunBackups snapshots the database at startup, after credential changes and
+// shortly after each local midnight, until ctx ends.
+func (a *Admin) RunBackups(ctx context.Context) {
+	a.requestBackup()
+	for {
+		now := time.Now()
+		midnight := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 5, 0, now.Location())
+		timer := time.NewTimer(time.Until(midnight))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		case <-a.backups:
+			timer.Stop()
+		}
+		if !a.Store.Settings().BackupEnabled {
+			continue
+		}
+		if err := a.backup(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			a.Logger.Warn("database backup failed", "error", err)
+		}
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 32<<20 {
-		return errors.New("invalid backup input")
-	}
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(out, io.LimitReader(in, (32<<20)+1))
-	if copyErr == nil && n > 32<<20 {
-		copyErr = errors.New("backup input grew beyond size limit")
-	}
-	if copyErr == nil {
-		copyErr = out.Sync()
-	}
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }
 
-func (a *Admin) backupEnabled() (bool, error) {
-	var config struct {
-		BackupEnabled *bool `json:"backupEnabled"`
-	}
-	err := readFileJSON(filepath.Join(a.dataDir, "config.json"), &config)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return config.BackupEnabled == nil || *config.BackupEnabled, nil
-}
-
-func (a *Admin) backup() error {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	enabled, err := a.backupEnabled()
-	if err != nil || !enabled {
+// backup writes backups/<time>/meting.db, plus a copy of the credential key
+// when it lives in a file, and keeps the newest seven.
+func (a *Admin) backup(ctx context.Context) error {
+	root := filepath.Join(a.DataDir, "backups")
+	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
 	}
-	// Keep native snapshots outside Node's rotating backup directory so an
-	// eventual rollback to Node cannot delete them.
-	root := filepath.Join(a.dataDir, "go-native-backups")
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return err
-	}
-	rootInfo, err := os.Lstat(root)
-	if err != nil || !rootInfo.IsDir() {
-		return errors.New("invalid backup directory")
-	}
-	stamp := time.Now().Format("2006-01-02T15-04-05.000000000")
-	dest := filepath.Join(root, stamp)
 	stage, err := os.MkdirTemp(root, ".snapshot-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(stage)
-	for _, name := range backupFiles {
-		if err := copyBackupFile(filepath.Join(a.dataDir, name), filepath.Join(stage, name),
-			name == "users.json"); err != nil {
-			return fmt.Errorf("copy %s: %w", name, err)
+	if err := a.Store.Backup(ctx, filepath.Join(stage, "meting.db")); err != nil {
+		return fmt.Errorf("snapshot database: %w", err)
+	}
+	if a.KeyFile != "" {
+		if err := copyFile(a.KeyFile, filepath.Join(stage, filepath.Base(a.KeyFile))); err != nil {
+			return fmt.Errorf("copy credential key: %w", err)
 		}
 	}
-	keyFile := a.keyFile
-	if keyFile == "" {
-		keyFile = filepath.Join(a.dataDir, "cookie-encryption.key")
-	}
-	if a.keyValue == "" {
-		if err := copyBackupFile(keyFile, filepath.Join(stage, "cookie-encryption.key"), true); err != nil {
-			return fmt.Errorf("copy cookie encryption key: %w", err)
-		}
-	}
-	manifest, _ := json.Marshal(map[string]any{"createdAt": time.Now().Format(time.RFC3339Nano), "format": "openmusic-go-v1", "keyInEnvironment": a.keyValue != ""})
-	if err := os.WriteFile(filepath.Join(stage, "manifest.json"), manifest, 0600); err != nil {
+	if err := os.Rename(stage, filepath.Join(root, time.Now().Format(backupLayout))); err != nil {
 		return err
 	}
-	if err := os.Rename(stage, dest); err != nil {
-		return err
-	}
+	return pruneBackups(root)
+}
+
+func pruneBackups(root string) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
-	var dates []string
+	var names []string
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		if _, err := time.Parse("2006-01-02T15-04-05.000000000", entry.Name()); err == nil {
-			dates = append(dates, entry.Name())
+		if _, err := time.Parse(backupLayout, entry.Name()); entry.IsDir() && err == nil {
+			names = append(names, entry.Name())
 		}
 	}
-	sort.Strings(dates)
-	for len(dates) > 7 {
-		if err := os.RemoveAll(filepath.Join(root, dates[0])); err != nil {
+	slices.Sort(names)
+	for len(names) > backupsKept {
+		if err := os.RemoveAll(filepath.Join(root, names[0])); err != nil {
 			return err
 		}
-		dates = dates[1:]
+		names = names[1:]
 	}
 	return nil
 }
 
-// RunBackups takes a protected snapshot at startup and once per local day.
-func (a *Admin) RunBackups(ctx context.Context, logger *slog.Logger) {
-	for {
-		if err := a.backup(); err != nil {
-			logger.Warn("music account backup failed", "error", err)
-		}
-		now := time.Now()
-		next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 5, 0, now.Location())
-		timer := time.NewTimer(time.Until(next))
-		select {
-		case <-ctx.Done():
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			return
-		case <-timer.C:
-		}
+func copyFile(source, destination string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
 	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(out, io.LimitReader(in, 1<<20))
+	if err == nil {
+		err = out.Sync()
+	}
+	if closeErr := out.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }

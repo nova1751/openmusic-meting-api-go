@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -23,13 +22,13 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/config"
 	"github.com/nova1751/openmusic-meting-api-go/internal/httpapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
-	"github.com/nova1751/openmusic-meting-api-go/internal/legacy"
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/nativeadmin"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
+	"github.com/nova1751/openmusic-meting-api-go/internal/nodeimport"
 	"github.com/nova1751/openmusic-meting-api-go/internal/qishui"
 	"github.com/nova1751/openmusic-meting-api-go/internal/sitegateway"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
 
@@ -56,155 +55,109 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	var siteConfig sitegateway.Config
-	if cfg.SiteGatewayConfig != "" {
-		file, err := os.Open(cfg.SiteGatewayConfig)
+	siteConfig, err := loadSiteGateway(cfg)
+	if err != nil {
+		return err
+	}
+	var db *store.Store
+	var keyFile string
+	if cfg.DataDir != "" {
+		db, keyFile, err = openStore(ctx, cfg, logger)
 		if err != nil {
-			return fmt.Errorf("open site gateway config: %w", err)
+			return err
 		}
-		decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
-		decoder.DisallowUnknownFields()
-		err = decoder.Decode(&siteConfig)
-		if err == nil && decoder.Decode(new(any)) != io.EOF {
-			err = errors.New("trailing site gateway config data")
-		}
-		_ = file.Close()
-		if err != nil {
-			return fmt.Errorf("invalid site gateway config: %w", err)
-		}
-		if cfg.PublicBase == nil || strings.TrimRight(cfg.PublicBase.String(), "/") != strings.TrimRight(siteConfig.PublicBase, "/") {
-			return errors.New("PUBLIC_BASE_URL must match the site gateway public base")
+		defer db.Close()
+		if cfg.Token == "" {
+			found, err := db.HasTokens(ctx)
+			switch {
+			case err != nil:
+				return fmt.Errorf("check API tokens: %w", err)
+			case !found && !cfg.NativeAdmin:
+				return errors.New("no API token: set METING_API_TOKEN, or enable METING_NATIVE_ADMIN and create one there")
+			case !found:
+				// The admin is the only place a token can be created, so it must start.
+				logger.Warn("no API token yet; /api rejects every request until one is created in the admin")
+			}
 		}
 	}
+
 	client := upstreamClient(12*time.Second, true)
 	defer client.CloseIdleConnections()
-	neteaseClient := netease.New(client, cfg.DJPageDelay)
-	signer := func() string {
-		if cfg.NodeDataDir != "" {
-			if value := migrate.QishuiSigner(cfg.NodeDataDir); value != "" {
-				return value
-			}
-		}
-		return cfg.QishuiSigner
-	}
 	audioClient := upstreamClient(60*time.Second, true)
 	defer audioClient.CloseIdleConnections()
-	loudnessURL := func() string {
-		if cfg.NodeDataDir != "" {
-			if settings, err := migrate.Config(cfg.NodeDataDir); err == nil && strings.TrimSpace(settings.LoudnessServiceURL) != "" {
-				return settings.LoudnessServiceURL
+	// Settings saved in the admin take precedence over the environment.
+	setting := func(stored func(store.Settings) string, fallback string) func() string {
+		return func() string {
+			if db != nil {
+				if value := strings.TrimSpace(stored(db.Settings())); value != "" {
+					return value
+				}
 			}
+			return fallback
 		}
-		return strings.TrimSpace(os.Getenv("LOUDNESS_SERVICE_URL"))
 	}
+	signer := setting(func(v store.Settings) string { return v.QishuiSignerURL }, cfg.QishuiSigner)
+	loudness := setting(func(v store.Settings) string { return v.LoudnessServiceURL }, cfg.LoudnessURL)
+
+	neteaseClient := netease.New(client, cfg.DJPageDelay)
+	qqClient, kgClient, qsClient := tencent.New(client), kugou.New(client), qishui.New(client, signer)
 	media := qishui.NewAudio(audioClient)
-	if cfg.NodeDataDir != "" {
-		if err := media.EnableDiskCache(filepath.Join(cfg.NodeDataDir, "go-qishui-audio-cache")); err != nil {
-			logger.Warn("Qishui media disk cache could not be enabled")
+	if cfg.DataDir != "" {
+		if err := media.EnableDiskCache(filepath.Join(cfg.DataDir, "qishui-audio-cache")); err != nil {
+			logger.Warn("Qishui media disk cache could not be enabled", "error", err)
 		}
 	}
 	options := httpapi.Options{
 		Verifier:    auth.New(cfg.Token, cfg.RequireAssertion),
-		LoudnessURL: loudnessURL, LoudnessClient: client,
+		LoudnessURL: loudness, LoudnessClient: client,
 		Sources:    map[string]httpapi.Source{},
 		Audio:      media,
 		PublicBase: cfg.PublicBase,
 		Timeout:    cfg.RequestTimeout, Logger: logger,
 	}
-	qqClient, kgClient, qsClient := tencent.New(client), kugou.New(client), qishui.New(client, signer)
 	for platform, provider := range map[string]music.Provider{
-		"netease": neteaseClient,
-		"tencent": qqClient,
-		"kugou":   kgClient,
-		"qishui":  qsClient,
+		"netease": neteaseClient, "tencent": qqClient, "kugou": kgClient, "qishui": qsClient,
 	} {
-		options.Sources[platform] = httpapi.Source{Provider: provider, Accounts: music.NewAccountPool(cfg.Accounts[platform])}
+		pool := music.NewAccountPool(cfg.Accounts[platform])
+		if db != nil {
+			pool.SetLoader(func() ([]music.Account, error) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				accounts, err := db.CachedPlaybackAccounts(ctx)
+				return accounts[platform], err
+			})
+		}
+		options.Sources[platform] = httpapi.Source{Provider: provider, Accounts: pool}
 	}
-	if cfg.NodeTokenName != "" {
-		expected := sha256.Sum256([]byte(cfg.Token))
-		options.Verifier.SetTokenValidity(func() bool {
-			current, err := migrate.Token(cfg.NodeDataDir, cfg.NodeTokenName)
-			if err != nil {
-				return false
-			}
-			digest := sha256.Sum256([]byte(current))
-			return subtle.ConstantTimeCompare(expected[:], digest[:]) == 1
-		})
+	if db != nil {
+		options.Ready = db.Ping
+		options.Verifier.SetStoredTokens(func(token string) (string, bool) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			id, err := db.TokenID(ctx, token)
+			return id, err == nil
+		}, db.RecordTokenUse)
+		if !cfg.AssertionFromEnv {
+			options.Verifier.SetAssertionSetting(func() bool { return db.Settings().OpenMusicAuth })
+		}
 	}
-	if cfg.NodeDataDir != "" && cfg.NodeTokenName == "" {
-		options.Verifier.SetStoredTokenLookup(func(token string) bool { return migrate.ValidToken(cfg.NodeDataDir, token) })
-	}
-	if cfg.StoredAuthSetting {
-		options.Verifier.SetAssertionSetting(func() bool {
-			settings, err := migrate.Config(cfg.NodeDataDir)
-			return err != nil || settings.OpenMusicAuth
-		})
-	}
-	var nativeManager *nativeadmin.Admin
+
+	var admin *nativeadmin.Admin
 	if cfg.NativeAdmin {
-		host, _, err := net.SplitHostPort(cfg.Addr)
-		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-			return errors.New("native admin requires a loopback API listener")
+		if admin, err = newAdmin(ctx, cfg, db, keyFile, logger, neteaseClient, kgClient, qqClient, qsClient); err != nil {
+			return err
 		}
-		if err := nativeadmin.Initialize(cfg.NodeDataDir, os.Getenv("ADMIN_USERNAME"), os.Getenv("ADMIN_PASSWORD")); err != nil {
-			return fmt.Errorf("initialize native administrator: %w", err)
-		}
-		if err := migrate.InitializeCookieKey(cfg.NodeDataDir, cfg.CookieKeyFile, cfg.CookieKeyValue); err != nil {
-			return fmt.Errorf("initialize account encryption: %w", err)
-		}
-		var qishuiQR *qishui.QRBrowser
-		if cfg.QishuiAssetsDir != "" {
-			qishuiQR, err = qishui.NewQRBrowser(ctx, cfg.QishuiAssetsDir, cfg.QishuiChromiumPath)
-			if err != nil {
-				return fmt.Errorf("initialize Qishui scanner: %w", err)
-			}
-		}
-		nativeManager, err = nativeadmin.New(cfg.NodeDataDir, cfg.CookieKeyFile, cfg.CookieKeyValue, cfg.PublicBase.String(), neteaseClient, kgClient, qqClient, qishuiQR, map[string]music.AccountValidator{
-			"tencent": qqClient.Account, "kugou": kgClient.Account, "qishui": qsClient.Account,
-		})
-		if err != nil {
-			return fmt.Errorf("initialize native admin: %w", err)
-		}
-		nativeManager.SetQQVerification(tencent.NewVerificationBrowser(ctx, cfg.QishuiChromiumPath))
-		options.Admin = nativeManager
-		options.Observe = nativeManager.Observe
-		options.AdminPage = nativeManager.PagePath
-		options.Contributions = nativeManager.Contributions
-	}
-	if cfg.LegacyURL == nil && cfg.NodeDataDir != "" {
-		accountLoader := func(platform string) func() ([]music.Account, error) {
-			return func() ([]music.Account, error) {
-				accounts, err := migrate.Accounts(cfg.NodeDataDir, cfg.CookieKeyFile, cfg.CookieKeyValue)
-				if err != nil {
-					return nil, err
-				}
-				return accounts[platform], nil
-			}
-		}
-		for platform, source := range options.Sources {
-			source.Accounts.SetLoader(accountLoader(platform))
-		}
-	}
-	mode := "standalone"
-	if cfg.LegacyURL != nil {
-		compatClient := upstreamClient(0, false)
-		defer compatClient.CloseIdleConnections()
-		options.Legacy = legacy.New(cfg.LegacyURL, cfg.PublicBase, cfg.BridgeKey, compatClient)
-		mode = "compatibility"
+		options.Admin = admin
+		options.AdminPage = admin.PagePath
+		options.Contributions = admin.Contributions
 	}
 	api := httpapi.New(options)
-	server := &http.Server{
+
+	servers := []*http.Server{{
 		Addr: cfg.Addr, Handler: api,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 125 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
-	}
-	listener, err := net.Listen("tcp", cfg.Addr)
-	if err != nil {
-		return fmt.Errorf("listen: %w", err)
-	}
-	defer listener.Close()
-	servers := []*http.Server{server}
-	listeners := []net.Listener{listener}
+	}}
 	if cfg.SiteGatewayConfig != "" {
 		gateway, err := sitegateway.New(api, cfg.Token, cfg.SiteGatewaySecret, siteConfig)
 		if err != nil {
@@ -214,31 +167,39 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		if addr == "" {
 			addr = "127.0.0.1:3358"
 		}
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
+		if !loopback(addr) {
 			return errors.New("site gateway must listen on a loopback IP")
 		}
-		siteListener, err := net.Listen("tcp", addr)
-		if err != nil {
-			return fmt.Errorf("listen site gateway: %w", err)
-		}
-		defer siteListener.Close()
 		servers = append(servers, &http.Server{
 			Addr: addr, Handler: gateway, ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 		})
-		listeners = append(listeners, siteListener)
 	}
-	logger.Info("server listening", "address", listener.Addr().String(), "mode", mode, "version", version)
-	if nativeManager != nil {
-		go nativeManager.RunBackups(ctx, logger)
-		go nativeManager.RunMonitor(ctx, logger)
-		go nativeManager.RunLogFlush(ctx)
+	listeners := make([]net.Listener, 0, len(servers))
+	for _, server := range servers {
+		listener, err := net.Listen("tcp", server.Addr)
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", server.Addr, err)
+		}
+		defer listener.Close()
+		listeners = append(listeners, listener)
 	}
+	logger.Info("server listening", "address", listeners[0].Addr().String(), "admin", admin != nil, "database", db != nil, "version", version)
+
+	var background sync.WaitGroup
+	backgroundCtx, stopBackground := context.WithCancel(ctx)
+	if admin != nil {
+		background.Go(func() { admin.RunBackups(backgroundCtx) })
+		background.Go(func() { admin.RunMonitor(backgroundCtx) })
+	}
+	if db != nil {
+		background.Go(func() { flushTokenUsage(backgroundCtx, db, logger) })
+	}
+
 	result := make(chan error, len(servers))
 	for i := range servers {
-		go func(server *http.Server, listener net.Listener) { result <- server.Serve(listener) }(servers[i], listeners[i])
+		go func() { result <- servers[i].Serve(listeners[i]) }()
 	}
 	var runErr error
 	select {
@@ -258,10 +219,169 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			}
 		}
 	}
-	if nativeManager != nil {
-		nativeManager.FlushLogs()
-	}
+	stopBackground()
+	background.Wait()
 	return runErr
+}
+
+// openStore opens the database, creating the credential key on first use and
+// importing a Node.js data directory into an empty database. keyFile is the
+// key's path when it lives in a file, so backups can include it.
+func openStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (*store.Store, string, error) {
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, "", fmt.Errorf("create data directory: %w", err)
+	}
+	var key []byte
+	var err error
+	keyFile := cfg.CookieKeyFile
+	switch {
+	case cfg.CookieKeyValue != "":
+		keyFile = ""
+		key, err = store.ParseKey(cfg.CookieKeyValue)
+	case keyFile != "":
+		key, err = store.ReadKeyFile(keyFile)
+	default:
+		keyFile = filepath.Join(cfg.DataDir, "cookie-encryption.key")
+		// Only a new database gets a new key; an existing one needs the key it was sealed with.
+		if _, statErr := os.Stat(store.DefaultPath(cfg.DataDir)); statErr == nil {
+			key, err = store.ReadKeyFile(keyFile)
+			if errors.Is(err, os.ErrNotExist) {
+				err = fmt.Errorf("%s is missing but the database already exists; restore it, or set "+
+					"METING_COOKIE_ENCRYPTION_KEY or METING_COOKIE_KEY_FILE to the key the database uses", keyFile)
+			}
+		} else {
+			key, err = store.LoadOrCreateKeyFile(keyFile)
+		}
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("credential key: %w", err)
+	}
+	db, err := store.Open(ctx, store.DefaultPath(cfg.DataDir), key)
+	if err != nil {
+		return nil, "", err
+	}
+	if cfg.ImportNodeDir != "" {
+		if err := importNode(ctx, cfg, db, logger); err != nil {
+			_ = db.Close()
+			return nil, "", fmt.Errorf("import %s: %w", cfg.ImportNodeDir, err)
+		}
+	}
+	return db, keyFile, nil
+}
+
+func importNode(ctx context.Context, cfg config.Config, db *store.Store, logger *slog.Logger) error {
+	empty, err := db.Empty(ctx)
+	if err != nil {
+		return err
+	}
+	if !empty {
+		source, _ := db.Meta(ctx, "imported_from")
+		logger.Info("database already has data; Node import skipped", "imported_from", source)
+		return nil
+	}
+	nodeKey, err := nodeimport.KeyFromEnvironment(cfg.CookieKeyValue, cfg.CookieKeyFile)
+	if err != nil {
+		return err
+	}
+	snapshot, warnings, err := nodeimport.Read(nodeimport.Options{Dir: cfg.ImportNodeDir, Key: nodeKey})
+	if err != nil {
+		return err
+	}
+	for _, warning := range warnings {
+		logger.Warn("Node import", "detail", warning)
+	}
+	// An empty snapshot almost always means a wrong mount; importing it would
+	// make the database non-empty and block the real import for good.
+	if len(snapshot.Users) == 0 && len(snapshot.Accounts) == 0 && len(snapshot.Tokens) == 0 {
+		return errors.New("no users, accounts or API tokens found; check that the directory is the Node.js data " +
+			"directory (users.json, cookies.json, api_tokens.json)")
+	}
+	if err := db.Import(ctx, snapshot); err != nil {
+		return err
+	}
+	logger.Info("imported Node data", "users", len(snapshot.Users), "accounts", len(snapshot.Accounts),
+		"tokens", len(snapshot.Tokens), "events", len(snapshot.MonitorEvents))
+	return nil
+}
+
+func newAdmin(ctx context.Context, cfg config.Config, db *store.Store, keyFile string, logger *slog.Logger,
+	neteaseClient *netease.Client, kgClient *kugou.Client, qqClient *tencent.Client, qsClient *qishui.Client) (*nativeadmin.Admin, error) {
+	if !loopback(cfg.Addr) {
+		return nil, errors.New("the native admin requires a loopback listener behind a TLS proxy")
+	}
+	var qishuiQR *qishui.QRBrowser
+	if cfg.QishuiAssetsDir != "" {
+		var err error
+		if qishuiQR, err = qishui.NewQRBrowser(ctx, cfg.QishuiAssetsDir, cfg.QishuiChromiumPath); err != nil {
+			return nil, fmt.Errorf("initialize Qishui scanner: %w", err)
+		}
+	}
+	admin, err := nativeadmin.New(nativeadmin.Options{
+		Store: db, DataDir: cfg.DataDir, KeyFile: keyFile, Origin: cfg.PublicBase.String(), Logger: logger,
+		Netease: neteaseClient, Kugou: kgClient, Tencent: qqClient, QishuiQR: qishuiQR,
+		QQBrowser:            tencent.NewVerificationBrowser(ctx, cfg.QishuiChromiumPath),
+		Validators:           map[string]music.AccountValidator{"tencent": qqClient.Account, "kugou": kgClient.Account, "qishui": qsClient.Account},
+		OpenMusicAuthFromEnv: cfg.AssertionFromEnv,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initialize native admin: %w", err)
+	}
+	if err := admin.Initialize(ctx, cfg.AdminUsername, cfg.AdminPassword); err != nil {
+		return nil, fmt.Errorf("initialize administrator: %w", err)
+	}
+	return admin, nil
+}
+
+func loadSiteGateway(cfg config.Config) (sitegateway.Config, error) {
+	var siteConfig sitegateway.Config
+	if cfg.SiteGatewayConfig == "" {
+		return siteConfig, nil
+	}
+	file, err := os.Open(cfg.SiteGatewayConfig)
+	if err != nil {
+		return siteConfig, fmt.Errorf("open site gateway config: %w", err)
+	}
+	defer file.Close()
+	decoder := json.NewDecoder(io.LimitReader(file, 64<<10))
+	decoder.DisallowUnknownFields()
+	err = decoder.Decode(&siteConfig)
+	if err == nil && decoder.Decode(new(any)) != io.EOF {
+		err = errors.New("trailing site gateway config data")
+	}
+	if err != nil {
+		return siteConfig, fmt.Errorf("invalid site gateway config: %w", err)
+	}
+	if cfg.PublicBase == nil || strings.TrimRight(cfg.PublicBase.String(), "/") != strings.TrimRight(siteConfig.PublicBase, "/") {
+		return siteConfig, errors.New("PUBLIC_BASE_URL must match the site gateway public base")
+	}
+	return siteConfig, nil
+}
+
+// flushTokenUsage writes token statistics every ten seconds and once more on shutdown.
+func flushTokenUsage(ctx context.Context, db *store.Store, logger *slog.Logger) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			final, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := db.FlushTokenUsage(final); err != nil {
+				logger.Warn("could not store API token usage", "error", err)
+			}
+			return
+		}
+		if err := db.FlushTokenUsage(ctx); err != nil {
+			logger.Warn("could not store API token usage", "error", err)
+		}
+	}
+}
+
+func loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	ip := net.ParseIP(host)
+	return err == nil && ip != nil && ip.IsLoopback()
 }
 
 func upstreamClient(timeout time.Duration, useEnvProxy bool) *http.Client {

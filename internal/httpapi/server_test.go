@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/auth"
-	"github.com/nova1751/openmusic-meting-api-go/internal/legacy"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 )
 
@@ -99,64 +97,6 @@ func TestRejectionsPrecedeProvider(t *testing.T) {
 				t.Fatalf("%d %v %s", got.Code, got.Header(), got.Body)
 			}
 		})
-	}
-}
-
-func TestCompatibilityKeepsQueryAndMediaRange(t *testing.T) {
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/__meting_go/authorize":
-			token := r.Header.Get(legacy.BridgeKeyHeader)
-			uri, _ := base64.RawURLEncoding.DecodeString(r.Header.Get(legacy.BridgeTargetHeader))
-			if token != testToken || string(uri) != "/api?type=search&id=a%2Fb+%E4%B8%AD" {
-				t.Errorf("bridge lost credentials or raw URI: %s", uri)
-			}
-			_, _ = io.WriteString(w, `{"cookie":"MUSIC_U=private-fixture"}`)
-		case "/audio/qishui":
-			if r.URL.RawQuery != "token=local%2Ftest&opaque=a;b&mode=source" || r.Header.Get("Range") != "bytes=0-1" ||
-				r.Header.Get(legacy.BridgeKeyHeader) != "" || r.Header.Get("X-Forwarded-Prefix") != "" ||
-				r.Header.Get("X-Forwarded-Host") != "https://music.example/meting" {
-				t.Error("proxy changed the query or mishandled headers")
-			}
-			w.Header().Set("Content-Range", "bytes 0-1/10")
-			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Cache-Control", "public")
-			w.WriteHeader(206)
-			_, _ = io.WriteString(w, "ab")
-		default:
-			t.Errorf("unexpected upstream path %q", r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer backend.Close()
-	cfg := options(func(_ context.Context, req music.Request) (music.Result, error) {
-		if req.Cookie != "MUSIC_U=private-fixture" || req.ID != "a/b 中" {
-			t.Fatalf("unexpected native lookup: %+v", req)
-		}
-		return music.Result{}, nil
-	})
-	origin, _ := url.Parse(backend.URL)
-	cfg.Legacy = legacy.New(origin, cfg.PublicBase, testToken, backend.Client())
-	app := New(cfg)
-	got := request(t, app, http.MethodGet, "/api?type=search&id=a%2Fb+%E4%B8%AD", "", true)
-	if got.Code != 200 || strings.TrimSpace(got.Body.String()) != "[]" {
-		t.Fatalf("%d %s", got.Code, got.Body)
-	}
-	hidden := request(t, app, http.MethodGet, "/%5f_meting_go/authorize", "", true)
-	if hidden.Code != 404 {
-		t.Fatal(hidden.Code)
-	}
-
-	media := httptest.NewRequest(http.MethodGet, "/audio/qishui?token=local%2Ftest&opaque=a;b&mode=source", nil)
-	media.Header.Set("Range", "bytes=0-1")
-	media.Header.Set(legacy.BridgeKeyHeader, "spoof")
-	media.Header.Set("X-Forwarded-Prefix", "/spoof")
-	got = httptest.NewRecorder()
-	app.ServeHTTP(got, media)
-	if got.Code != 206 || got.Header().Get("Content-Range") != "bytes 0-1/10" ||
-		got.Header().Get("Cache-Control") != "no-store, private" ||
-		len(got.Header().Values("Access-Control-Allow-Origin")) != 1 || got.Body.String() != "ab" {
-		t.Fatalf("%d %v %s", got.Code, got.Header(), got.Body)
 	}
 }
 

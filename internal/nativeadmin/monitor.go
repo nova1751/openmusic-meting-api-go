@@ -2,48 +2,30 @@ package nativeadmin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
 	"strconv"
+	"sync"
 	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
-type monitorConfig struct {
-	Enabled  bool `json:"enabled"`
-	Interval int  `json:"interval"`
+var errCheckRunning = errors.New("an account check is already running")
+
+// monitorState is in-memory progress of the periodic account check.
+type monitorState struct {
+	mu       sync.Mutex
+	checking bool
+	last     *int64
+	checks   int
+	errors   int
 }
 
-type monitorStatus struct {
-	IsChecking    bool   `json:"isChecking"`
-	LastCheckTime *int64 `json:"lastCheckTime"`
-	CheckCount    int    `json:"checkCount"`
-	ErrorCount    int    `json:"errorCount"`
-}
-
-func (a *Admin) monitorConfig() (monitorConfig, error) {
-	var settings struct {
-		Enabled  bool `json:"monitorEnabled"`
-		Interval int  `json:"monitorInterval"`
-	}
-	err := readFileJSON(filepath.Join(a.dataDir, "config.json"), &settings)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	if settings.Interval < 5 || settings.Interval > 1440 {
-		settings.Interval = 60
-	}
-	return monitorConfig(settings), err
-}
-
-func (a *Admin) RunMonitor(ctx context.Context, logger *slog.Logger) {
+// RunMonitor checks accounts on the configured interval until ctx ends.
+func (a *Admin) RunMonitor(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -52,203 +34,181 @@ func (a *Admin) RunMonitor(ctx context.Context, logger *slog.Logger) {
 			return
 		case <-ticker.C:
 		}
-		config, err := a.monitorConfig()
-		if err != nil {
-			logger.Warn("cannot read account monitor settings")
-			continue
-		}
-		a.monitorMu.Lock()
-		last := a.monitor.LastCheckTime
-		a.monitorMu.Unlock()
-		if config.Enabled && (last == nil || time.Since(time.UnixMilli(*last)) >= time.Duration(config.Interval)*time.Minute) {
-			if err := a.runCheck(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				logger.Warn("account monitor check could not complete")
+		settings := a.Store.Settings()
+		a.monitor.mu.Lock()
+		last := a.monitor.last
+		a.monitor.mu.Unlock()
+		due := last == nil || time.Since(time.UnixMilli(*last)) >= time.Duration(settings.MonitorInterval)*time.Minute
+		if settings.MonitorEnabled && due {
+			if err := a.runCheck(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, errCheckRunning) {
+				a.Logger.Warn("account check did not complete", "error", err)
 			}
 		}
 	}
 }
 
 func (a *Admin) runCheck(ctx context.Context) error {
-	a.monitorMu.Lock()
-	if a.monitor.IsChecking {
-		a.monitorMu.Unlock()
-		return errors.New("a check is already running")
+	a.monitor.mu.Lock()
+	if a.monitor.checking {
+		a.monitor.mu.Unlock()
+		return errCheckRunning
 	}
 	now := time.Now().UnixMilli()
-	a.monitor.IsChecking, a.monitor.LastCheckTime = true, &now
-	a.monitor.CheckCount++
-	count := a.monitor.CheckCount
-	a.monitorMu.Unlock()
-	defer func() { a.monitorMu.Lock(); a.monitor.IsChecking = false; a.monitorMu.Unlock() }()
+	a.monitor.checking, a.monitor.last = true, &now
+	a.monitor.checks++
+	a.monitor.mu.Unlock()
+	defer func() {
+		a.monitor.mu.Lock()
+		a.monitor.checking = false
+		a.monitor.mu.Unlock()
+	}()
 
-	settings, err := migrate.Config(a.dataDir)
+	accounts, err := a.Store.Accounts(ctx)
 	if err != nil {
 		return err
 	}
-	accounts, err := migrate.List(a.dataDir)
-	if err != nil {
-		return err
-	}
-	checked := 0
-	failures := 0
+	checked, failures := 0, 0
 	for _, account := range accounts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !account.IsActive {
+		if !account.Active {
 			continue
 		}
 		checked++
-		event, err := a.checkStoredAccount(ctx, account)
+		event, err := a.checkStored(ctx, account)
 		if err != nil {
 			failures++
 			continue
 		}
-		if event != "" && settings.FMPriority[account.Platform] != account.ID {
-			a.monitorLog(map[string]any{"type": event, "cookieId": account.ID, "platform": account.Platform, "note": account.Note})
-			config, err := a.webhookConfig()
-			if err == nil && config.Enabled && config.URL != "" {
-				result := sendWebhook(ctx, config, notification{Title: "音源账号检查", Message: "平台 " + account.Platform + "，状态 " + event, Event: event, Priority: 4})
-				a.monitorLog(map[string]any{"type": "webhook_sent", "success": result == nil})
-			}
+		if event == "" {
+			continue
+		}
+		a.recordEvent(ctx, store.MonitorEvent{Type: event, AccountID: account.ID, Platform: account.Platform, Note: account.Note})
+		if settings := a.Store.Settings(); settings.WebhookEnabled && settings.WebhookURL != "" {
+			err := sendWebhook(ctx, webhookFrom(settings), notification{Title: "音源账号检查",
+				Message: "平台 " + account.Platform + "，状态 " + event, Event: event, Priority: 4})
+			success := err == nil
+			a.recordEvent(ctx, store.MonitorEvent{Type: "webhook_sent", Success: &success})
 		}
 	}
-	a.monitorMu.Lock()
-	a.monitor.ErrorCount += failures
-	a.monitorMu.Unlock()
-	a.monitorLog(map[string]any{"type": "check_complete", "totalChecked": checked, "checkCount": count, "errors": failures})
+	a.monitor.mu.Lock()
+	a.monitor.errors += failures
+	a.monitor.mu.Unlock()
+	a.recordEvent(ctx, store.MonitorEvent{Type: "check_complete", TotalChecked: &checked, Errors: &failures})
 	return nil
 }
 
-func (a *Admin) checkStoredAccount(ctx context.Context, account migrate.AccountSummary) (string, error) {
-	platform, original, err := migrate.AccountCredential(a.dataDir, a.keyFile, a.keyValue, account.ID)
+// checkStored re-validates one account, renewing a QQ Music login that
+// expired or lost its membership. It returns the event worth reporting.
+func (a *Admin) checkStored(ctx context.Context, account store.Account) (string, error) {
+	_, original, err := a.Store.Credential(ctx, account.ID)
 	if err != nil {
 		return "", err
 	}
 	cookie := original
-	profile, err := a.checkAccount(ctx, platform, cookie)
-	if platform == "tencent" && a.tencent != nil && (errors.Is(err, music.ErrAccountInvalid) || err == nil && account.IsVIP && !profile.CanPlayVIP) {
+	profile, err := a.checkAccount(ctx, account.Platform, cookie)
+	lostVIP := err == nil && account.Membership != music.Free && !profile.CanPlayVIP
+	if account.Platform == "tencent" && a.Tencent != nil && (errors.Is(err, music.ErrAccountInvalid) || lostVIP) {
 		refreshCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		refreshed, refreshErr := a.tencent.Refresh(refreshCtx, cookie)
+		refreshed, refreshErr := a.Tencent.Refresh(refreshCtx, cookie)
 		cancel()
 		if refreshErr == nil {
 			cookie = refreshed
-			profile, err = a.checkAccount(ctx, platform, cookie)
+			profile, err = a.checkAccount(ctx, account.Platform, cookie)
+			lostVIP = err == nil && account.Membership != music.Free && !profile.CanPlayVIP
 		}
 	}
-	change := migrate.AccountChange{}
+	check, err := checkResult(profile, err)
+	if err != nil && cookie == original {
+		return "", err
+	}
+	patch := store.AccountPatch{Check: check, IfCookie: &original}
 	event := ""
-	if cookie != original {
-		change.Cookie = cookie
-		event = "cookie_refreshed"
-	}
 	switch {
-	case err == nil:
-		change.Profile = &profile
-		if event == "" && account.IsVIP && !profile.CanPlayVIP {
-			event = "vip_lost"
-		}
-	case errors.Is(err, music.ErrAccountInvalid):
-		change.Invalid = true
-		if account.IsValid {
-			event = "cookie_invalid"
-		}
-	case cookie == original:
+	case cookie != original:
+		patch.Cookie, event = &cookie, "cookie_refreshed"
+	case check.Profile == nil && (account.Valid == nil || *account.Valid):
+		event = "cookie_invalid"
+	case lostVIP:
+		event = "vip_lost"
+	}
+	if _, err := a.Store.UpdateAccount(ctx, account.ID, patch); err != nil {
 		return "", err
 	}
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	_, current, err := migrate.AccountCredential(a.dataDir, a.keyFile, a.keyValue, account.ID)
-	if err != nil || original != current {
-		return "", err
+	if account.FMPriority {
+		// Same as the Node service: changes to the FM priority account are not reported.
+		return "", nil
 	}
-	_, err = migrate.SaveAccount(a.dataDir, a.keyFile, a.keyValue, account.ID, change)
-	return event, err
+	return event, nil
 }
 
-func (a *Admin) monitorLog(entry map[string]any) {
-	id, err := secureRandom(16)
-	if err != nil {
+func (a *Admin) recordEvent(ctx context.Context, event store.MonitorEvent) {
+	if err := a.Store.AddMonitorEvent(ctx, event); err != nil {
+		a.Logger.Warn("could not store monitoring event", "error", err)
+	}
+}
+
+func (a *Admin) getMonitor(w http.ResponseWriter, _ *http.Request, _ *session) {
+	v := a.Store.Settings()
+	writeJSON(w, http.StatusOK, adminapi.Monitor{Enabled: v.MonitorEnabled, Interval: v.MonitorInterval})
+}
+
+func (a *Admin) updateMonitor(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.UpdateMonitorRequest
+	if decodeJSON(r, &input) != nil || input.Interval != nil && (*input.Interval < 5 || *input.Interval > 1440) {
+		writeError(w, http.StatusBadRequest, "检查间隔需要在 5 到 1440 分钟之间")
 		return
 	}
-	entry["id"], entry["timestamp"] = id, time.Now().UnixMilli()
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	if err := migrate.AppendMonitorLog(a.dataDir, entry); err != nil {
-		slog.Warn("cannot persist account monitor result")
-	}
-}
-
-func (a *Admin) monitorRoutes(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/monitor":
-		config, err := a.monitorConfig()
-		if !accountError(w, err) {
-			reply(w, 200, map[string]any{"success": true, "data": config})
-		}
-	case r.Method == http.MethodPut && r.URL.Path == "/admin/monitor":
-		var input struct {
-			Enabled  *bool
-			Interval *int
-		}
-		if decode(r, &input) != nil || input.Interval != nil && (*input.Interval < 5 || *input.Interval > 1440) {
-			reject(w, 400, "监测间隔必须在 5 到 1440 分钟之间")
-			return
-		}
-		values := map[string]any{}
+	v, err := a.Store.UpdateSettings(r.Context(), func(v *store.Settings) error {
 		if input.Enabled != nil {
-			values["monitorEnabled"] = *input.Enabled
+			v.MonitorEnabled = *input.Enabled
 		}
 		if input.Interval != nil {
-			values["monitorInterval"] = *input.Interval
+			v.MonitorInterval = *input.Interval
 		}
-		a.writeMu.Lock()
-		err := migrate.WriteSettings(a.dataDir, values)
-		a.writeMu.Unlock()
-		if !accountError(w, err) {
-			config, err := a.monitorConfig()
-			if !accountError(w, err) {
-				reply(w, 200, map[string]any{"success": true, "data": config})
-			}
-		}
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/monitor/status":
-		a.monitorMu.Lock()
-		status := a.monitor
-		a.monitorMu.Unlock()
-		config, err := a.monitorConfig()
-		if !accountError(w, err) {
-			reply(w, 200, map[string]any{"success": true, "data": struct {
-				monitorStatus
-				IsRunning bool `json:"isRunning"`
-			}{status, config.Enabled}})
-		}
-	case r.Method == http.MethodPost && r.URL.Path == "/admin/monitor/check":
-		ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
-		defer cancel()
-		if err := a.runCheck(ctx); err != nil {
-			reject(w, 409, "监测请求未完成")
-			return
-		}
-		reply(w, 200, map[string]any{"success": true, "message": "检查已完成"})
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/monitor/logs":
-		a.showLogs(w, r, "monitor_logs.json")
+		return nil
+	})
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, adminapi.Monitor{Enabled: v.MonitorEnabled, Interval: v.MonitorInterval})
+}
+
+func (a *Admin) monitorStatus(w http.ResponseWriter, _ *http.Request, _ *session) {
+	a.monitor.mu.Lock()
+	defer a.monitor.mu.Unlock()
+	writeJSON(w, http.StatusOK, adminapi.MonitorStatus{Checking: a.monitor.checking, LastCheckAt: a.monitor.last,
+		CheckCount: a.monitor.checks, ErrorCount: a.monitor.errors})
+}
+
+func (a *Admin) checkNow(w http.ResponseWriter, r *http.Request, _ *session) {
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
+	defer cancel()
+	switch err := a.runCheck(ctx); {
+	case errors.Is(err, errCheckRunning):
+		writeError(w, http.StatusConflict, "已有检查正在进行")
+	case err != nil:
+		a.internalError(w, r, err)
 	default:
-		reject(w, 404, "接口不存在")
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
-func (a *Admin) showLogs(w http.ResponseWriter, r *http.Request, name string) {
-	items, err := migrate.ReadLogs(a.dataDir, name)
-	if accountError(w, err) {
-		return
-	}
+func (a *Admin) monitorEvents(w http.ResponseWriter, r *http.Request, _ *session) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 {
+	if limit <= 0 || limit > store.MonitorEventLimit {
 		limit = 100
 	}
-	offset = min(max(offset, 0), len(items))
-	slices.Reverse(items)
-	page := append([]json.RawMessage{}, items[offset:offset+min(len(items)-offset, limit, 500)]...)
-	reply(w, 200, map[string]any{"success": true, "data": page})
+	events, err := a.Store.MonitorEvents(r.Context(), limit, max(offset, 0))
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	out := make([]adminapi.MonitorEvent, len(events))
+	for i, e := range events {
+		out[i] = adminapi.MonitorEvent{ID: e.ID, At: e.At, Type: e.Type, AccountID: e.AccountID,
+			Platform: adminapi.Platform(e.Platform), Note: e.Note, Success: e.Success, TotalChecked: e.TotalChecked, Errors: e.Errors}
+	}
+	writeJSON(w, http.StatusOK, out)
 }

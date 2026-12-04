@@ -1,97 +1,72 @@
 package nativeadmin
 
 import (
-	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
-	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
-func (a *Admin) tokenRoutes(w http.ResponseWriter, r *http.Request, s *session) {
-	id := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/admin/tokens"), "/")
-	if strings.Contains(id, "/") {
-		reject(w, 404, "接口不存在")
+func tokenDTO(t store.Token) adminapi.Token {
+	return adminapi.Token{ID: t.ID, Name: t.Name, CreatedAt: t.CreatedAt, CreatedBy: t.CreatedBy, LastUsedAt: t.LastUsedAt, UsageCount: t.UsageCount}
+}
+
+func tokenName(raw string) (string, bool) {
+	name := strings.TrimSpace(raw)
+	return name, name != "" && len(name) <= 128
+}
+
+func (a *Admin) listTokens(w http.ResponseWriter, r *http.Request, _ *session) {
+	tokens, err := a.Store.Tokens(r.Context())
+	if a.storeError(w, r, err, "") {
 		return
 	}
-	if r.Method == http.MethodGet {
-		tokens, err := migrate.ListTokens(a.dataDir)
-		if accountError(w, err) {
-			return
-		}
-		if id != "" {
-			if tokens[id] == nil {
-				reject(w, 404, "Token 不存在")
-				return
-			}
-			reply(w, 200, map[string]any{"success": true, "data": tokens[id]})
-			return
-		}
-		data := make([]map[string]json.RawMessage, 0, len(tokens))
-		for _, token := range tokens {
-			data = append(data, token)
-		}
-		slices.SortFunc(data, func(a, b map[string]json.RawMessage) int {
-			return strings.Compare(string(b["createdAt"]), string(a["createdAt"]))
-		})
-		reply(w, 200, map[string]any{"success": true, "data": data})
+	out := make([]adminapi.Token, len(tokens))
+	for i, t := range tokens {
+		out[i] = tokenDTO(t)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *Admin) createToken(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.CreateTokenRequest
+	err := decodeJSON(r, &input)
+	name, ok := tokenName(input.Name)
+	if err != nil || !ok {
+		writeError(w, http.StatusBadRequest, "Token 名称需要 1 到 128 个字符")
 		return
 	}
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	if r.Method == http.MethodDelete && id != "" {
-		_, err := migrate.WriteToken(a.dataDir, id, nil, false)
-		if !accountError(w, err) {
-			reply(w, 200, map[string]any{"success": true})
-		}
+	token, secret, err := a.Store.CreateToken(r.Context(), name, s.username)
+	if a.storeError(w, r, err, "") {
 		return
 	}
-	create := r.Method == http.MethodPost && id == ""
-	if !create && !(r.Method == http.MethodPut && id != "") {
-		reject(w, 404, "接口不存在")
+	a.requestBackup()
+	writeJSON(w, http.StatusCreated, adminapi.CreateTokenResponse{Token: tokenDTO(token), Secret: secret})
+}
+
+func (a *Admin) renameToken(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.UpdateTokenRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "Token 名称需要 1 到 128 个字符")
 		return
 	}
-	var input struct {
-		Name        *string
-		Permissions []string
-	}
-	if decode(r, &input) != nil || create && input.Name == nil || len(input.Permissions) > 100 {
-		reject(w, 400, "Token 信息无效")
+	name, ok := tokenName(input.Name)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "Token 名称需要 1 到 128 个字符")
 		return
 	}
-	changes := map[string]any{}
-	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		if name == "" || len(name) > 128 {
-			reject(w, 400, "Token 名称无效")
-			return
-		}
-		changes["name"] = name
+	token, err := a.Store.RenameToken(r.Context(), r.PathValue("id"), name)
+	if a.storeError(w, r, err, "Token 不存在") {
+		return
 	}
-	if input.Permissions != nil {
-		changes["permissions"] = input.Permissions
+	writeJSON(w, http.StatusOK, tokenDTO(token))
+}
+
+func (a *Admin) deleteToken(w http.ResponseWriter, r *http.Request, _ *session) {
+	if a.storeError(w, r, a.Store.DeleteToken(r.Context(), r.PathValue("id")), "Token 不存在") {
+		return
 	}
-	if create {
-		var err error
-		id, err = secureRandom(16)
-		if accountError(w, err) {
-			return
-		}
-		key, err := secureRandom(32)
-		if accountError(w, err) {
-			return
-		}
-		changes["id"], changes["token"] = id, "mapi_"+key
-		changes["createdAt"], changes["createdBy"] = time.Now().UnixMilli(), s.username
-		changes["lastUsedAt"], changes["usageCount"] = nil, 0
-		if input.Permissions == nil {
-			changes["permissions"] = []string{}
-		}
-	}
-	data, err := migrate.WriteToken(a.dataDir, id, changes, create)
-	if !accountError(w, err) {
-		reply(w, 200, map[string]any{"success": true, "data": data})
-	}
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
 }

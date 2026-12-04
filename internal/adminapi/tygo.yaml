@@ -1,0 +1,7 @@
+packages:
+  - path: github.com/nova1751/openmusic-meting-api-go/internal/adminapi
+    output_path: ../../web/admin/src/lib/api-types.ts
+    indent: "  "
+    type_mappings:
+      time.Time: number
+    enum_style: union

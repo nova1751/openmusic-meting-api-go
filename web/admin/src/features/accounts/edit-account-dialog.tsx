@@ -1,0 +1,82 @@
+import { zodResolver } from '@hookform/resolvers/zod'
+import { useId } from 'react'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import { FormField } from '@/components/form-field'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { FieldGroup } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Spinner } from '@/components/ui/spinner'
+import { useApiMutation } from '@/hooks/use-api-mutation'
+import { api, segment } from '@/lib/api'
+import type { Account, UpdateAccountRequest } from '@/lib/api-types'
+import { keys } from '@/lib/queries'
+import { platformLabel } from '@/lib/types'
+
+const schema = z.object({
+  note: z.string().trim().max(400, '备注最多 400 个字符'),
+  cookie: z.string().trim(),
+})
+type Values = z.infer<typeof schema>
+
+interface EditAccountDialogProps {
+  account: Account
+  onClose: () => void
+}
+
+/** Edits the note and optionally replaces the credential, which is verified first. */
+export function EditAccountDialog({ account, onClose }: EditAccountDialogProps) {
+  const formId = useId()
+  const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: { note: account.note, cookie: '' } })
+  const save = useApiMutation({
+    mutationFn: (body: UpdateAccountRequest) => api.patch<Account>(`/accounts/${segment(account.id)}`, body),
+    invalidate: [keys.accounts],
+    success: '账号已更新',
+    onSuccess: onClose,
+  })
+
+  function submit(values: Values) {
+    save.mutate({ note: values.note, cookie: values.cookie || undefined })
+  }
+
+  return (
+    <Dialog open onOpenChange={open => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>编辑音源账号</DialogTitle>
+          <DialogDescription>
+            {platformLabel(account.platform)} · {account.nickname || '未命名账号'}
+          </DialogDescription>
+        </DialogHeader>
+        <form id={formId} onSubmit={form.handleSubmit(submit)} noValidate>
+          <FieldGroup>
+            <FormField control={form.control} name="note" label="备注" description="最多 400 个字符">
+              {field => <Input {...field} />}
+            </FormField>
+            <FormField control={form.control} name="cookie" label="新 Cookie" description="留空则保留当前凭据；填写后服务器会先验证">
+              {field => <Input {...field} type="password" autoComplete="off" />}
+            </FormField>
+          </FieldGroup>
+        </form>
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">取消</Button>
+          </DialogClose>
+          <Button type="submit" form={formId} disabled={save.isPending}>
+            {save.isPending && <Spinner />}
+            保存
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

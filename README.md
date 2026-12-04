@@ -1,21 +1,21 @@
 # OpenMusic Meting API Go
 
-A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) with native adapters for NetEase, QQ Music, Qishui Music, and Kugou Music. The optional Node.js compatibility service retains the original admin workflows.
+A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) with native adapters for NetEase, QQ Music, Qishui Music, and Kugou Music. It is a single static binary: state lives in an embedded SQLite database, and the admin UI is built into the binary.
 
 [简体中文](./README.zh-CN.md) · [Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) · [Migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md)
 
-## Deployment modes
+## Features
 
-| Feature | Standalone Go | Go + Node.js compatibility |
-| --- | --- | --- |
-| NetEase tracks, playlists, albums, search, artists, radio, cover art, and plain or structured lyrics | Go | Go |
-| Four-provider catalog, playback and FM | Go; access depends on the provider credentials and signer | Node.js |
-| Private room music and FM | Go | Node.js |
-| Qishui audio source mode, decryption and range requests | Go | Node.js |
-| Cookie management, QR login, API tokens, 2FA and snapshots | Go admin; Qishui QR needs Chromium and SDK assets | Original admin panel |
-| Interactive verification, user roles, contributions, monitoring and webhooks | Go; verification requires Chromium and an active provider challenge | Node.js |
-| OpenMusic token and request signing | Go | Existing Node.js token store and signing settings |
-| Liveness and readiness endpoints | `/livez` and `/readyz` | `/livez` and `/readyz` |
+| Feature | Notes |
+| --- | --- |
+| NetEase tracks, playlists, albums, search, artists, radio, cover art, and plain or structured lyrics | |
+| Four-provider catalog, playback and FM | Playback depends on provider credentials and, for Qishui, a signer |
+| Private room music and FM | |
+| Qishui audio source mode, decryption and range requests | |
+| Admin: provider accounts, QR login, API tokens, users and roles, 2FA, contributions, monitoring, webhooks and backups | Qishui QR login and interactive verification need Chromium |
+| OpenMusic token and request signing | |
+| One-time import of an OpenMusic-Meting-API (Node.js) data directory | See [Migrating from Node.js](#migrating-from-nodejs) |
+| Liveness and readiness endpoints | `/livez` and `/readyz` |
 
 ## Quick start
 
@@ -92,7 +92,12 @@ Keep the token on the server. See the [OpenMusic authorization protocol](https:/
 
 ### Configuration
 
-For standalone playback and Personal FM, point `NETEASE_ACCOUNTS_FILE` to a JSON file containing credentials for your NetEase accounts. On Unix, restrict the file to mode `0600`. Set `membership` to `free`, `vip`, or `svip` according to the account's actual tier. NetEase determines playback eligibility. At most one account can have `fmPriority` enabled.
+The service keeps state in one of two ways.
+
+- **Account files**, for a stateless deployment: set `METING_API_TOKEN` and point `NETEASE_ACCOUNTS_FILE` (and the other `*_ACCOUNTS_FILE` variables) at JSON files. Nothing is written to disk.
+- **Data directory**, for everything else: set `METING_DATA_DIR`. Accounts, API tokens, admin users and settings live in a SQLite database there and are managed in the admin.
+
+The two cannot be combined. In the account-file mode, list each account with its actual tier (`free`, `vip` or `svip`); the provider decides playback eligibility. At most one account per file can have `fmPriority`. On Unix, restrict the files to mode `0600`.
 
 ```json
 [
@@ -100,78 +105,82 @@ For standalone playback and Personal FM, point `NETEASE_ACCOUNTS_FILE` to a JSON
 ]
 ```
 
-QQ Music, Kugou and Qishui use the same array format with TENCENT_ACCOUNTS_FILE,
-KUGOU_ACCOUNTS_FILE and QISHUI_ACCOUNTS_FILE. Qishui playback uses the external
-signer configured in the old data directory or in QISHUI_SIGNER_URL.
+QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE` and `QISHUI_ACCOUNTS_FILE`.
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `3000` | Port used when `LISTEN_ADDR` is unset |
-| `LISTEN_ADDR` | `127.0.0.1:$PORT` | Full listen address. The container uses `:3000`. |
-| `METING_API_TOKEN` | Required in standalone mode, or import a named token | API token with at least 32 non-whitespace characters. With an imported data directory and no named token, stored tokens can authenticate. |
-| `OPENMUSIC_AUTH_ENABLED` | `true` | Require signed assertions in standalone mode. Bearer authentication still applies when set to `false`. |
-| `NETEASE_ACCOUNTS_FILE` | Unset | Standalone account JSON file loaded at startup |
-| `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE`, `QISHUI_ACCOUNTS_FILE` | Unset | Additional standalone account files |
-| `QISHUI_SIGNER_URL`, `LOUDNESS_SERVICE_URL` | Unset | Optional service addresses. Existing settings take precedence. |
+| `LISTEN_ADDR` | `127.0.0.1:$PORT` | Full listen address. The container image sets `:3000`. The admin and the website gateway require a loopback address. |
+| `METING_API_TOKEN` | Unset | Fixed API token with at least 32 non-whitespace characters. Optional with `METING_DATA_DIR`: tokens created in the admin work alongside it. Without either, `/api` rejects every request, and the service only starts when the admin is enabled so a token can be created. |
+| `OPENMUSIC_AUTH_ENABLED` | Admin setting, else `true` | Require signed assertions. When set, it overrides the admin setting. Bearer authentication still applies when `false`. |
+| `METING_DATA_DIR` | Unset | Directory for the database, the credential key, backups and the Qishui audio cache |
+| `METING_IMPORT_NODE_DIR` | Unset | Node.js data directory to import into an empty database on first start; it is only read. Needs `METING_DATA_DIR`. |
+| `METING_COOKIE_KEY_FILE` | `<data dir>/cookie-encryption.key`, created on first start | Credential encryption key: 32 bytes as hex or base64 |
+| `METING_COOKIE_ENCRYPTION_KEY` | Unset | The same key from the environment; takes precedence over the file and is not included in backups. The service refuses to start with a key other than the one the database was created with. |
+| `METING_NATIVE_ADMIN` | `false` | Serve the admin. Needs `METING_DATA_DIR`, an HTTPS `PUBLIC_BASE_URL` and a loopback `LISTEN_ADDR`. |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | `admin`, unset | Create the first administrator when the database has no users. The password needs at least 8 characters. |
+| `NETEASE_ACCOUNTS_FILE` | Unset | NetEase account file for the account-file mode |
+| `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE`, `QISHUI_ACCOUNTS_FILE` | Unset | Account files for the other providers |
+| `QISHUI_SIGNER_URL`, `LOUDNESS_SERVICE_URL` | Unset | Fallback service addresses; values saved in the admin take precedence |
 | `QISHUI_SECURITY_ASSETS_DIR`, `QISHUI_CHROMIUM_PATH` | Unset | Existing SDK assets for Qishui QR login, and the optional Chromium executable |
-| `METING_NODE_DATA_DIR` | Unset | Read existing encrypted Node accounts; mutually exclusive with standalone account files |
-| `METING_COOKIE_KEY_FILE` | Key inside Node data directory | Existing cookie encryption key file |
-| `METING_COOKIE_ENCRYPTION_KEY` | Unset | Existing environment-provided key; takes precedence over the key file |
-| `METING_NODE_TOKEN_NAME` | Unset | When no API token is set, import a named Node token; revocation fails closed |
-| `METING_NATIVE_ADMIN` | `false` | Enable the limited native admin; API listener must be loopback-only |
 | `METING_SITE_GATEWAY_CONFIG` | Unset | Optional website gateway JSON configuration file |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | Loopback-only website gateway listener |
 | `MUSIC_ORIGIN_SECRET` | Unset | Shared key for the website gateway and trusted edge proxy; at least 32 bytes |
 | `PUBLIC_BASE_URL` | Request origin | Public base URL used in generated resource links. It can include a path prefix. |
-| `REQUEST_TIMEOUT` | `45s` | Timeout for requests handled by Go |
+| `REQUEST_TIMEOUT` | `45s` | Timeout for each API request |
 | `NETEASE_DJ_PAGE_DELAY_MS` | `400` | Delay in milliseconds between NetEase radio page requests |
-| `LEGACY_URL` | Unset | Private URL of the optional Node.js service |
-| `LEGACY_BRIDGE_KEY` | Unset | Shared internal key for the Go service and the Node.js bridge |
 
-Native admin requires an HTTPS public origin, a loopback listener and a copy of the
-original data with an existing administrator. For a fresh instance, set ADMIN_PASSWORD
-and optionally ADMIN_USERNAME. Go supports legacy and scrypt Node
-passwords. QQ account renewal requires saved device and refresh credentials.
-See the migration guide for Chromium and the Qishui security assets.
+`LEGACY_URL`, `LEGACY_BRIDGE_KEY`, `METING_NODE_DATA_DIR` and `METING_NODE_TOKEN_NAME` belonged to the removed Node.js compatibility mode. The service refuses to start while any of them is set and names the replacement.
 
-The first successful login creates a Go admin password file. Rollback uses the
-password in the original Node user file. Run one writer per data directory.
+### Data directory and admin
 
-The native admin honors the old backup setting, snapshots at startup, account
-changes and local midnight, and retains seven restricted snapshots in
-`go-native-backups`. Back up the environment separately if the cookie key is
-provided through an environment variable.
+`METING_DATA_DIR` contains:
 
-The optional website gateway restricts collections and media IDs and checks its
-shared key and Origin. An edge rate limit remains necessary; Origin can be forged
-outside browsers and public playback links can be copied. See the
-[migration guide](./docs/MIGRATE_NODE_TO_GO.md).
+| Path | Contents |
+| --- | --- |
+| `meting.db` | SQLite database (WAL mode). Provider credentials are encrypted with AES-256-GCM; API tokens are stored as SHA-256 hashes and passwords as Argon2id. |
+| `cookie-encryption.key` | Credential key, created with mode `0600` unless a key is configured |
+| `backups/<time>/` | Consistent database snapshots, plus a copy of the key file. The newest seven are kept. |
+| `qishui-audio-cache/` | Bounded cache for decrypted Qishui audio |
 
-## Node.js compatibility deployment
+Only one process may use a data directory at a time. With backups enabled in the admin settings, a snapshot is taken at startup, after account, token or user changes, and shortly after local midnight. Back up the environment separately when the key comes from `METING_COOKIE_ENCRYPTION_KEY`.
 
-Copy `.env.example` to `.env`, set `LEGACY_BRIDGE_KEY` to a random value from `openssl rand -hex 32`, and set `ADMIN_PASSWORD` if you are starting with a new data directory.
+The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. QQ account renewal requires saved device and refresh credentials. See the [migration guide](./docs/MIGRATE_NODE_TO_GO.md) for Chromium and the Qishui security assets.
+
+The optional website gateway restricts collections and media IDs and checks its shared key and Origin. An edge rate limit remains necessary; Origin can be forged outside browsers and public playback links can be copied.
+
+## Migrating from Node.js
+
+Point `METING_IMPORT_NODE_DIR` at a copy of the OpenMusic-Meting-API data directory. On the first start with an empty database, the service imports administrators (including 2FA), provider accounts, API tokens, settings and monitoring history, then logs a summary and any entries it skipped. Later starts see existing data and skip the import, so the variable can stay set. Existing passwords keep working and are rehashed with Argon2id on the next login; existing API tokens remain valid.
+
+The import only reads the Node.js directory, and the Go service never writes back to it. After cutover, changes exist only in SQLite, so rolling back to Node.js means returning to the data as it was before the import. The [migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md) covers backup, verification, cutover and rollback.
+
+## Docker Compose
+
+`compose.yaml` runs the service with a data volume and the admin enabled. The admin requires a loopback listener, so the container uses host networking and listens on `127.0.0.1:$PORT`; put a TLS reverse proxy on the host in front of it. Host networking needs Linux, or Docker Desktop with host networking turned on.
 
 ```sh
 cp .env.example .env
-# Fill in .env before starting.
+# Set PUBLIC_BASE_URL and ADMIN_PASSWORD before starting.
 docker compose up -d --build --wait
 curl -fsS http://127.0.0.1:3000/readyz
 ```
 
-Compose exposes the Go service at `127.0.0.1:3000`. The original admin panel is available at `http://127.0.0.1:3000/admin` by default and still manages tokens, cookies, and authorization settings. Other containers on the same Compose network can use `http://meting:3000`.
+To import a Node.js data directory on the first start, make a copy readable by UID 65532, set `NODE_DATA_COPY` in `.env`, and add the import override:
 
-For an existing deployment, follow the backup, parallel verification, cutover, and rollback steps in the [migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md).
-
-If you already run the upstream Node.js service, setting only `LEGACY_URL` enables a reverse proxy. To route supported public NetEase requests through Go, run `compat/bridge.mjs` on the Node.js service and set the same `LEGACY_BRIDGE_KEY` on both services. Keep Node.js on a private network reachable by Go.
+```sh
+docker compose -f compose.yaml -f compose.import.yaml up -d --build --wait
+docker compose logs meting | grep -i import
+```
 
 ## Release binaries and container images
 
 [GitHub Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) provides AMD64 and ARM64 binaries for Linux, macOS, and Windows. Download the archive and `SHA256SUMS` into the same directory and run `sha256sum -c --ignore-missing SHA256SUMS` where GNU coreutils is available. Run `meting --version` after extraction to check the version.
 
-Releases also include Go container archives for Linux AMD64 and ARM64. Verify them against `SHA256SUMS.docker` and import your archive with `docker load -i <archive>`. To deploy the matching Go and Node.js images from GHCR, configure `.env` as above and set the release version.
+Releases also include container archives for Linux AMD64 and ARM64. Verify them against `SHA256SUMS.docker` and import your archive with `docker load -i <archive>`. To deploy the matching image from GHCR, configure `.env` as above and set the release version.
 
 ```sh
-export METING_VERSION=v0.1.0
+export METING_VERSION=<release tag>
 docker compose -f compose.yaml -f compose.release.yaml pull
 docker compose -f compose.yaml -f compose.release.yaml up -d --no-build --wait
 ```
@@ -184,10 +193,47 @@ If the GHCR packages are private, authenticate before pulling. Public packages s
 go vet ./...
 go test -race ./...
 go build ./cmd/meting
-node --check compat/bridge.mjs
 ```
 
-The release workflow builds and verifies archives from version tags and publishes both Linux container images. To build the release archives locally, use a Buildx builder that supports the Docker exporter.
+The SQLite driver is pure Go (`modernc.org/sqlite`), so builds stay `CGO_ENABLED=0`. Schema changes go in a new
+numbered file in `internal/store/migrations`; applied files must not be edited.
+
+### Admin UI
+
+The native admin UI lives in `web/admin` (React, Vite, Tailwind CSS, shadcn/ui and TanStack Query). Its build
+output, `internal/nativeadmin/ui/dist`, is not committed: CI, the Dockerfile and `scripts/build-release.sh` build it
+and embed it into the binary. A plain `go build` without it still works, but the admin page then answers
+`503 admin UI is not built`; use the Vite dev server below during development.
+
+```sh
+cd web/admin
+pnpm install
+pnpm run lint
+pnpm test
+pnpm run build   # only needed for a self-contained local binary; writes ../../internal/nativeadmin/ui/dist
+```
+
+The admin API contract is defined once in Go, in `internal/adminapi`. After changing it, regenerate the
+TypeScript types and commit them; CI fails when they are stale.
+
+```sh
+go generate ./internal/adminapi   # writes web/admin/src/lib/api-types.ts
+```
+
+For day-to-day development, run `meting` with `METING_NATIVE_ADMIN=true` and start the Vite dev server. It proxies
+`/admin/api` and `/admin/qr` to `ADMIN_BACKEND` and sets their `Origin` to `ADMIN_ORIGIN`, which must equal
+`PUBLIC_BASE_URL`. Open `http://localhost:5173/admin/`.
+
+```sh
+ADMIN_BACKEND=http://127.0.0.1:3000 ADMIN_ORIGIN=https://music.example.com pnpm dev
+```
+
+UI primitives in `web/admin/src/components/ui` come from the shadcn/ui registry; add or update them with
+`pnpm dlx shadcn@latest add <component>` rather than editing them by hand. The only local change is the CSP
+`nonce` on the Select viewport. If the CLI writes `import { cn } from "cn"`, point it at `@/lib/utils` and do not
+install the unrelated `cn` package.
+
+The release workflow builds and verifies archives from version tags and publishes the multi-architecture Linux container image. To build the release archives locally, use a Buildx builder that supports the Docker exporter.
 
 ```sh
 ./scripts/build-release.sh v0.1.0
@@ -201,4 +247,4 @@ The Go port is maintained by [nova1751](https://github.com/nova1751). It follows
 
 ## License
 
-The Go implementation is licensed under [MIT](./LICENSE). The optional Node.js compatibility image includes the upstream Folia-derived QRC implementation, which retains its [AGPL-3.0 license and attribution](./NOTICE.md).
+The Go implementation is licensed under [MIT](./LICENSE). See [NOTICE.md](./NOTICE.md) for third-party licenses.

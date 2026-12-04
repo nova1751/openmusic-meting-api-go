@@ -4,16 +4,20 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
 
+const invalidCredential = "登录凭证已失效"
+
+// cookieFormat rejects cookies that lack the platform's login fields before
+// any upstream request is made.
 func cookieFormat(platform, cookie string) bool {
 	if len(cookie) < 10 || len(cookie) > 7500 || strings.ContainsAny(cookie, "\r\n") {
 		return false
@@ -32,16 +36,23 @@ func cookieFormat(platform, cookie string) bool {
 	}
 }
 
-func accountReply(w http.ResponseWriter, id string, accounts []migrate.AccountSummary) {
-	for _, account := range accounts {
-		if account.ID == id {
-			reply(w, 200, map[string]any{"success": true, "data": account})
-			return
-		}
+func membership(p music.AccountProfile) music.Membership {
+	switch {
+	case p.IsSVIP || p.CanPlaySVIP:
+		return music.SVIP
+	case p.IsVIP || p.CanPlayVIP:
+		return music.VIP
+	default:
+		return music.Free
 	}
-	reject(w, 404, "账号不存在")
 }
 
+func storedProfile(p music.AccountProfile) *store.Profile {
+	return &store.Profile{UserID: p.UserID, Nickname: p.Nickname, Membership: membership(p)}
+}
+
+// checkAccount asks the platform who the cookie belongs to. It returns
+// music.ErrAccountInvalid when the platform rejects the cookie.
 func (a *Admin) checkAccount(ctx context.Context, platform, cookie string) (music.AccountProfile, error) {
 	if !cookieFormat(platform, cookie) {
 		return music.AccountProfile{}, music.ErrAccountInvalid
@@ -49,187 +60,199 @@ func (a *Admin) checkAccount(ctx context.Context, platform, cookie string) (musi
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	if platform == "netease" {
-		p, err := a.client.ValidateAccount(ctx, cookie)
+		p, err := a.Netease.ValidateAccount(ctx, cookie)
 		return music.AccountProfile{UserID: p.UserID.String(), Nickname: p.Nickname, IsVIP: p.IsVIP, IsSVIP: p.IsSVIP,
 			CanPlayVIP: p.CanPlayVIP, CanPlaySVIP: p.CanPlaySVIP}, err
 	}
-	if validate := a.validators[platform]; validate != nil {
+	if validate := a.Validators[platform]; validate != nil {
 		return validate(ctx, cookie)
 	}
-	return music.AccountProfile{}, errors.New("account validator not configured")
+	return music.AccountProfile{}, errors.New("no account validator for " + platform)
 }
 
-func (a *Admin) accountRoutes(w http.ResponseWriter, r *http.Request, s *session) {
-	path := strings.TrimPrefix(r.URL.Path, "/admin/cookies")
-	id, action, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
-	if id == "tencent-verifications" && action == "" && r.Method == http.MethodGet {
-		a.tencentChallenges(w)
-		return
-	}
-	if id != "" && (strings.HasPrefix(action, "verification/") || action == "retry-play") {
-		a.tencentVerification(w, r, s, id, action)
-		return
-	}
-	if r.Method == http.MethodGet && action == "" {
-		accounts, err := migrate.List(a.dataDir)
-		if err != nil {
-			reject(w, 503, "读取账号失败")
-		} else if id != "" {
-			accountReply(w, id, accounts)
-		} else {
-			reply(w, 200, map[string]any{"success": true, "data": accounts})
-		}
-		return
-	}
-	switch {
-	case r.Method == http.MethodPost && id == "validate" && action == "":
-		var input struct{ Platform, Cookie string }
-		if decode(r, &input) != nil || !cookieFormat(input.Platform, input.Cookie) {
-			reject(w, 400, "平台或 Cookie 无效")
-			return
-		}
-		profile, err := a.checkAccount(r.Context(), input.Platform, input.Cookie)
-		var data any = map[string]any{"valid": true, "userInfo": profile}
-		if err != nil {
-			data = map[string]any{"valid": false, "userInfo": nil, "error": "上游账号验证失败"}
-		}
-		reply(w, 200, map[string]any{"success": true, "data": data})
-	case r.Method == http.MethodPost && id == "" && action == "",
-		r.Method == http.MethodPut && id != "" && action == "":
-		a.editAccount(w, r, s, id)
-	case r.Method == http.MethodDelete && id != "" && action == "":
-		a.writeMu.Lock()
-		err := migrate.DeleteAccount(a.dataDir, id)
-		a.writeMu.Unlock()
-		if accountError(w, err) {
-			return
-		}
-		reply(w, 200, map[string]any{"success": true})
-	case r.Method == http.MethodPost && id != "" && action == "verify":
-		a.verifyAccount(w, r, id)
-	case r.Method == http.MethodPost && id != "" && action == "refresh":
-		a.refreshAccount(w, r, id)
-	default:
-		reject(w, 404, "接口不存在")
-	}
-}
-
-func (a *Admin) editAccount(w http.ResponseWriter, r *http.Request, s *session, id string) {
-	var input struct {
-		Platform       string
-		Cookie, Note   *string
-		IsActive       *bool
-		SkipValidation bool
-	}
-	if decode(r, &input) != nil || (id == "" && input.Cookie == nil) || input.Note != nil && len(*input.Note) > 400 {
-		reject(w, 400, "账号数据无效")
-		return
-	}
-	change := migrate.AccountChange{Platform: input.Platform, Username: s.username, Note: input.Note, Active: input.IsActive}
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	if id != "" && input.Cookie != nil {
-		platform, _, err := migrate.AccountCredential(a.dataDir, a.keyFile, a.keyValue, id)
-		if accountError(w, err) {
-			return
-		}
-		change.Platform = platform
-	}
-	if input.Cookie != nil {
-		change.Cookie = strings.TrimSpace(*input.Cookie)
-		if !cookieFormat(change.Platform, change.Cookie) {
-			reject(w, 400, "平台或 Cookie 无效")
-			return
-		}
-		if !input.SkipValidation {
-			profile, err := a.checkAccount(r.Context(), change.Platform, change.Cookie)
-			if err != nil {
-				reject(w, 400, "上游账号验证失败，凭据未保存")
-				return
-			}
-			change.Profile = &profile
-			change.MatchUserID = profile.UserID
-		}
-	}
-	id, err := migrate.SaveAccount(a.dataDir, a.keyFile, a.keyValue, id, change)
-	if accountError(w, err) {
-		return
-	}
-	accounts, err := migrate.List(a.dataDir)
-	if !accountError(w, err) {
-		accountReply(w, id, accounts)
-	}
-}
-
-func (a *Admin) verifyAccount(w http.ResponseWriter, r *http.Request, id string) {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	platform, cookie, err := migrate.AccountCredential(a.dataDir, a.keyFile, a.keyValue, id)
-	if accountError(w, err) {
-		return
-	}
-	profile, err := a.checkAccount(r.Context(), platform, cookie)
-	change := migrate.AccountChange{}
+// checkResult converts an upstream check into a stored result. Errors other
+// than a rejected cookie say nothing about the account and are returned.
+func checkResult(profile music.AccountProfile, err error) (*store.CheckResult, error) {
 	switch {
 	case err == nil:
-		change.Profile = &profile
+		return &store.CheckResult{Profile: storedProfile(profile)}, nil
 	case errors.Is(err, music.ErrAccountInvalid):
-		change.Invalid = true
+		return &store.CheckResult{Error: invalidCredential}, nil
 	default:
-		reject(w, 502, "暂时无法验证账号")
-		return
-	}
-	_, err = migrate.SaveAccount(a.dataDir, a.keyFile, a.keyValue, id, change)
-	if accountError(w, err) {
-		return
-	}
-	accounts, err := migrate.List(a.dataDir)
-	if !accountError(w, err) {
-		accountReply(w, id, accounts)
+		return nil, err
 	}
 }
 
-func accountError(w http.ResponseWriter, err error) bool {
-	if errors.Is(err, os.ErrNotExist) {
-		reject(w, 404, "账号不存在")
-	} else if err != nil {
-		reject(w, 503, "无法读写账号数据")
-	}
-	return err != nil
+func accountDTO(a store.Account) adminapi.Account {
+	return adminapi.Account{ID: a.ID, Platform: adminapi.Platform(a.Platform), Nickname: a.Nickname, Note: a.Note,
+		Active: a.Active, Valid: a.Valid, ValidationError: a.ValidationError, ValidatedAt: a.ValidatedAt,
+		Membership: adminapi.Membership(a.Membership), FMPriority: a.FMPriority, Source: a.Source,
+		Contributor: a.Contributor, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
-func (a *Admin) refreshAccount(w http.ResponseWriter, r *http.Request, id string) {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	platform, cookie, err := migrate.AccountCredential(a.dataDir, a.keyFile, a.keyValue, id)
-	if accountError(w, err) {
+func (a *Admin) accountError(w http.ResponseWriter, r *http.Request, err error) bool {
+	if errors.Is(err, store.ErrNotEligible) {
+		writeError(w, http.StatusBadRequest, "只有已启用且有效的账号可以设为漫游优先")
+		return true
+	}
+	return a.storeError(w, r, err, "账号不存在")
+}
+
+func (a *Admin) listAccounts(w http.ResponseWriter, r *http.Request, _ *session) {
+	accounts, err := a.Store.Accounts(r.Context())
+	if a.storeError(w, r, err, "") {
 		return
 	}
-	if platform != "tencent" || a.tencent == nil {
-		reject(w, 400, "仅支持 QQ 音乐续期")
+	out := make([]adminapi.Account, len(accounts))
+	for i, account := range accounts {
+		out[i] = accountDTO(account)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *Admin) createAccount(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.CreateAccountRequest
+	if decodeJSON(r, &input) != nil || len(input.Note) > 400 {
+		writeError(w, http.StatusBadRequest, "账号数据无效")
 		return
 	}
-	refreshed, err := a.tencent.Refresh(r.Context(), cookie)
+	cookie := strings.TrimSpace(input.Cookie)
+	platform := string(input.Platform)
+	if !cookieFormat(platform, cookie) {
+		writeError(w, http.StatusBadRequest, "平台或 Cookie 格式无效")
+		return
+	}
+	account := store.NewAccount{Platform: platform, Cookie: cookie, Note: input.Note, CreatedBy: s.username}
+	if !input.SkipValidation {
+		profile, err := a.checkAccount(r.Context(), platform, cookie)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "平台未能验证这个 Cookie，账号没有保存")
+			return
+		}
+		account.Profile = storedProfile(profile)
+	}
+	saved, created, err := a.Store.SaveAccount(r.Context(), account)
+	if a.accountError(w, r, err) {
+		return
+	}
+	a.requestBackup()
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, accountDTO(saved))
+}
+
+func (a *Admin) validateAccount(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.ValidateAccountRequest
+	if decodeJSON(r, &input) != nil || !cookieFormat(string(input.Platform), strings.TrimSpace(input.Cookie)) {
+		writeError(w, http.StatusBadRequest, "平台或 Cookie 格式无效")
+		return
+	}
+	profile, err := a.checkAccount(r.Context(), string(input.Platform), strings.TrimSpace(input.Cookie))
+	if err != nil {
+		writeJSON(w, http.StatusOK, adminapi.ValidateAccountResponse{})
+		return
+	}
+	writeJSON(w, http.StatusOK, adminapi.ValidateAccountResponse{Valid: true, Profile: &adminapi.AccountProfile{
+		UserID: profile.UserID, Nickname: profile.Nickname, Membership: adminapi.Membership(membership(profile))}})
+}
+
+func (a *Admin) updateAccount(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.UpdateAccountRequest
+	if decodeJSON(r, &input) != nil || input.Note != nil && len(*input.Note) > 400 {
+		writeError(w, http.StatusBadRequest, "账号数据无效")
+		return
+	}
+	id := r.PathValue("id")
+	patch := store.AccountPatch{Note: input.Note, Active: input.Active, FMPriority: input.FMPriority}
+	if input.Cookie != nil {
+		current, err := a.Store.Account(r.Context(), id)
+		if a.accountError(w, r, err) {
+			return
+		}
+		cookie := strings.TrimSpace(*input.Cookie)
+		if !cookieFormat(current.Platform, cookie) {
+			writeError(w, http.StatusBadRequest, "Cookie 格式无效")
+			return
+		}
+		patch.Cookie = &cookie
+		if !input.SkipValidation {
+			profile, err := a.checkAccount(r.Context(), current.Platform, cookie)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, "平台未能验证这个 Cookie，账号没有更新")
+				return
+			}
+			patch.Check = &store.CheckResult{Profile: storedProfile(profile)}
+		}
+	}
+	account, err := a.Store.UpdateAccount(r.Context(), id, patch)
+	if a.accountError(w, r, err) {
+		return
+	}
+	if input.Cookie != nil {
+		a.requestBackup()
+	}
+	writeJSON(w, http.StatusOK, accountDTO(account))
+}
+
+func (a *Admin) deleteAccount(w http.ResponseWriter, r *http.Request, _ *session) {
+	if a.accountError(w, r, a.Store.DeleteAccount(r.Context(), r.PathValue("id"))) {
+		return
+	}
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// verifyAccount re-checks the stored cookie. The result is only saved if the
+// cookie did not change while the platform was being asked.
+func (a *Admin) verifyAccount(w http.ResponseWriter, r *http.Request, _ *session) {
+	id := r.PathValue("id")
+	current, cookie, err := a.Store.Credential(r.Context(), id)
+	if a.accountError(w, r, err) {
+		return
+	}
+	check, err := checkResult(a.checkAccount(r.Context(), current.Platform, cookie))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "暂时无法连接音乐平台，请稍后重试")
+		return
+	}
+	account, err := a.Store.UpdateAccount(r.Context(), id, store.AccountPatch{Check: check, IfCookie: &cookie})
+	if a.accountError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, accountDTO(account))
+}
+
+func (a *Admin) refreshAccount(w http.ResponseWriter, r *http.Request, _ *session) {
+	id := r.PathValue("id")
+	current, cookie, err := a.Store.Credential(r.Context(), id)
+	if a.accountError(w, r, err) {
+		return
+	}
+	if current.Platform != "tencent" || a.Tencent == nil {
+		writeError(w, http.StatusBadRequest, "只有 QQ 音乐账号支持续期")
+		return
+	}
+	refreshed, err := a.Tencent.Refresh(r.Context(), cookie)
 	switch {
 	case errors.Is(err, tencent.ErrRefreshData):
-		reject(w, 400, "Cookie 缺少扫码设备信息或续期凭证，请重新登录")
+		writeError(w, http.StatusBadRequest, "Cookie 缺少扫码设备信息或续期凭证，请重新扫码登录")
 		return
 	case err != nil:
-		reject(w, 502, "QQ 音乐续期失败")
+		writeError(w, http.StatusBadGateway, "QQ 音乐续期失败，请稍后重试")
 		return
 	}
-	profile, err := a.checkAccount(r.Context(), platform, refreshed)
-	if err != nil {
-		// The exchange may have revoked the previous key. Preserve the new
-		// credential so it can be verified when the account endpoint recovers.
-		profile = music.AccountProfile{}
+	// The exchange may already have revoked the old key, so keep the new
+	// cookie even if the follow-up check cannot reach the platform.
+	patch := store.AccountPatch{Cookie: &refreshed, IfCookie: &cookie}
+	if check, err := checkResult(a.checkAccount(r.Context(), current.Platform, refreshed)); err == nil {
+		patch.Check = check
 	}
-	change := migrate.AccountChange{Cookie: refreshed}
-	if err == nil {
-		change.Profile = &profile
+	account, err := a.Store.UpdateAccount(r.Context(), id, patch)
+	if a.accountError(w, r, err) {
+		return
 	}
-	_, err = migrate.SaveAccount(a.dataDir, a.keyFile, a.keyValue, id, change)
-	if !accountError(w, err) {
-		reply(w, 200, map[string]any{"success": true, "data": map[string]any{"id": id, "validated": change.Profile != nil}})
-	}
+	a.requestBackup()
+	writeJSON(w, http.StatusOK, accountDTO(account))
 }

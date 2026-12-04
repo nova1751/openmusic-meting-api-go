@@ -19,6 +19,38 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash ./scripts/check-incremental.sh "$BASE_SHA" "$GITHUB_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24'
+      - name: Lint, test and build admin UI
+        working-directory: web/admin
+        run: |
+          npm install -g pnpm@11.16.0
+          pnpm install --frozen-lockfile
+          pnpm run lint
+          pnpm test
+          pnpm run build
+      - name: Check admin API types match internal/adminapi
+        run: |
+          go generate ./internal/adminapi
+          if [[ -n "$(git status --porcelain -- web/admin/src/lib/api-types.ts)" ]]; then
+            git diff -- web/admin/src/lib/api-types.ts
+            echo "::error::web/admin/src/lib/api-types.ts is stale; run 'go generate ./internal/adminapi' and commit the result."
+            exit 1
+          fi
       - run: go test -race ./...
       - run: go build ./cmd/meting
-      - run: node --check compat/bridge.mjs
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false

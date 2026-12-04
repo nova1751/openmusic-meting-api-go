@@ -10,12 +10,12 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
 type webhookConfig struct {
@@ -31,20 +31,9 @@ type notification struct {
 	Priority              int
 }
 
-func (a *Admin) webhookConfig() (webhookConfig, error) {
-	var settings struct {
-		URL          string            `json:"webhookUrl"`
-		Enabled      bool              `json:"webhookEnabled"`
-		ContentType  string            `json:"webhookContentType"`
-		Headers      map[string]string `json:"webhookHeaders"`
-		BodyTemplate string            `json:"webhookBodyTemplate"`
-	}
-	settings.ContentType = "application/json"
-	err := readFileJSON(filepath.Join(a.dataDir, "config.json"), &settings)
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	return webhookConfig(settings), err
+func webhookFrom(v store.Settings) webhookConfig {
+	return webhookConfig{URL: v.WebhookURL, Enabled: v.WebhookEnabled, ContentType: v.WebhookContentType,
+		Headers: v.WebhookHeaders, BodyTemplate: v.WebhookBodyTemplate}
 }
 
 var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
@@ -194,80 +183,69 @@ func configuredHeaders(config map[string]string) http.Header {
 	return values
 }
 
-func (a *Admin) webhookRoutes(w http.ResponseWriter, r *http.Request) {
-	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/admin/webhook":
-		config, err := a.webhookConfig()
-		if !accountError(w, err) {
-			reply(w, 200, map[string]any{"success": true, "data": config})
-		}
-	case r.Method == http.MethodPost && r.URL.Path == "/admin/webhook/test":
-		config, err := a.webhookConfig()
-		if accountError(w, err) {
-			return
-		}
-		if err := sendWebhook(r.Context(), config, notification{Title: "Webhook 测试", Message: "OpenMusic 音源监测测试", Event: "test", Priority: 3}); err != nil {
-			reject(w, 400, "Webhook 投递失败")
-			return
-		}
-		reply(w, 200, map[string]any{"success": true, "message": "Webhook 测试消息已发送"})
-	case r.Method == http.MethodPut && r.URL.Path == "/admin/webhook":
-		var input struct {
-			URL, ContentType, BodyTemplate *string
-			Enabled                        *bool
-			Headers                        json.RawMessage
-		}
-		if decode(r, &input) != nil {
-			reject(w, 400, "Webhook 配置无效")
-			return
-		}
-		changes := map[string]any{}
-		if input.URL != nil {
-			address := strings.TrimSpace(*input.URL)
-			if address != "" {
-				if _, err := validateWebhookURL(address); err != nil {
-					reject(w, 400, "Webhook URL 无效")
-					return
-				}
+func webhookDTO(v store.Settings) adminapi.Webhook {
+	return adminapi.Webhook{Enabled: v.WebhookEnabled, URL: v.WebhookURL, ContentType: v.WebhookContentType,
+		Headers: v.WebhookHeaders, BodyTemplate: v.WebhookBodyTemplate}
+}
+
+func (a *Admin) getWebhook(w http.ResponseWriter, _ *http.Request, _ *session) {
+	writeJSON(w, http.StatusOK, webhookDTO(a.Store.Settings()))
+}
+
+func (a *Admin) testWebhook(w http.ResponseWriter, r *http.Request, _ *session) {
+	err := sendWebhook(r.Context(), webhookFrom(a.Store.Settings()), notification{Title: "Webhook 测试", Message: "OpenMusic 音源监测测试", Event: "test", Priority: 3})
+	if err != nil {
+		a.Logger.Info("webhook test failed", "error", err)
+		writeError(w, http.StatusBadGateway, "Webhook 投递失败，请检查地址和请求头")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *Admin) updateWebhook(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.UpdateWebhookRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "Webhook 配置格式无效")
+		return
+	}
+	if input.URL != nil {
+		trimmed := strings.TrimSpace(*input.URL)
+		if trimmed != "" {
+			if _, err := validateWebhookURL(trimmed); err != nil {
+				writeError(w, http.StatusBadRequest, "Webhook 地址无效或指向受限网络")
+				return
 			}
-			changes["webhookUrl"] = address
 		}
+		input.URL = &trimmed
+	}
+	if input.BodyTemplate != nil && *input.BodyTemplate != "" && !json.Valid([]byte(*input.BodyTemplate)) {
+		writeError(w, http.StatusBadRequest, "Webhook 消息模板必须是 JSON")
+		return
+	}
+	if input.ContentType != nil && (len(*input.ContentType) > 128 || strings.ContainsAny(*input.ContentType, "\r\n")) {
+		writeError(w, http.StatusBadRequest, "Content-Type 无效")
+		return
+	}
+	v, err := a.Store.UpdateSettings(r.Context(), func(v *store.Settings) error {
 		if input.Enabled != nil {
-			changes["webhookEnabled"] = *input.Enabled
+			v.WebhookEnabled = *input.Enabled
+		}
+		if input.URL != nil {
+			v.WebhookURL = *input.URL
 		}
 		if input.ContentType != nil {
-			changes["webhookContentType"] = *input.ContentType
-		}
-		if input.BodyTemplate != nil {
-			if *input.BodyTemplate != "" && !json.Valid([]byte(*input.BodyTemplate)) {
-				reject(w, 400, "Webhook 模板必须是 JSON")
-				return
-			}
-			changes["webhookBodyTemplate"] = *input.BodyTemplate
+			v.WebhookContentType = *input.ContentType
 		}
 		if input.Headers != nil {
-			raw := input.Headers
-			var encoded string
-			if json.Unmarshal(raw, &encoded) == nil && encoded != "" {
-				raw = json.RawMessage(encoded)
-			}
-			var headers map[string]string
-			if json.Unmarshal(raw, &headers) != nil {
-				reject(w, 400, "Webhook 请求头必须是 JSON 对象")
-				return
-			}
-			changes["webhookHeaders"] = headers
+			v.WebhookHeaders = *input.Headers
 		}
-		a.writeMu.Lock()
-		err := migrate.WriteSettings(a.dataDir, changes)
-		a.writeMu.Unlock()
-		if !accountError(w, err) {
-			config, err := a.webhookConfig()
-			if !accountError(w, err) {
-				reply(w, 200, map[string]any{"success": true, "data": config})
-			}
+		if input.BodyTemplate != nil {
+			v.WebhookBodyTemplate = *input.BodyTemplate
 		}
-	default:
-		reject(w, 404, "接口不存在")
+		return nil
+	})
+	if a.storeError(w, r, err, "") {
+		return
 	}
+	writeJSON(w, http.StatusOK, webhookDTO(v))
 }

@@ -1,0 +1,9 @@
+# Imports a copy of the Node.js data directory into an empty database on the
+# first start. Later starts skip the import, so the override can stay in place.
+# The copy must be readable by UID 65532; the importer never writes to it.
+services:
+  meting:
+    environment:
+      METING_IMPORT_NODE_DIR: /import
+    volumes:
+      - "${NODE_DATA_COPY:?Set NODE_DATA_COPY to a copy of the Node.js data directory}:/import:ro"

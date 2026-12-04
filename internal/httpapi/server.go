@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/auth"
-	"github.com/nova1751/openmusic-meting-api-go/internal/legacy"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 )
 
@@ -31,7 +30,6 @@ type Audio interface {
 }
 
 type Options struct {
-	Observe        func(RequestObservation)
 	AdminPage      func(string) bool
 	LoudnessURL    func() string
 	LoudnessClient *http.Client
@@ -39,11 +37,12 @@ type Options struct {
 	Verifier       *auth.Verifier
 	Sources        map[string]Source
 	Audio          Audio
-	Legacy         *legacy.Backend
 	Admin          http.Handler
-	PublicBase     *url.URL
-	Timeout        time.Duration
-	Logger         *slog.Logger
+	// Ready reports whether dependencies such as the database answer; nil means always ready.
+	Ready      func(context.Context) error
+	PublicBase *url.URL
+	Timeout    time.Duration
+	Logger     *slog.Logger
 }
 
 type Server struct{ Options }
@@ -64,10 +63,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	if path == legacy.BridgePrefix || strings.HasPrefix(path, legacy.BridgePrefix+"/") {
-		http.NotFound(w, r)
-		return
-	}
 	if r.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Range, X-OpenMusic-Assertion, X-OpenMusic-Signature, X-OpenMusic-Cookie, X-Auth-Username, X-Auth-Token")
@@ -81,19 +76,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 405, "METHOD_NOT_ALLOWED", "此接口支持 GET 和 HEAD")
 			return
 		}
-		if path == "/readyz" && s.Legacy != nil {
-			if !s.Legacy.Ready(r.Context()) {
-				fail(w, 503, "NOT_READY", "兼容服务尚未就绪")
+		if path == "/readyz" && s.Ready != nil {
+			if err := s.Ready(r.Context()); err != nil {
+				s.Logger.Warn("readiness check failed", "error", err)
+				fail(w, 503, "NOT_READY", "服务尚未就绪")
 				return
 			}
 		}
 		jsonResponse(w, 200, map[string]string{"status": "ok"})
-		return
-	}
-	if s.Legacy != nil && !s.useNative(r) {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-		defer cancel()
-		s.Legacy.Proxy.ServeHTTP(w, r.WithContext(ctx))
 		return
 	}
 	switch path {
@@ -110,27 +100,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) useNative(r *http.Request) bool {
-	if !s.Legacy.CanAuthorize() || r.URL.EscapedPath() != "/api" ||
-		r.Method != http.MethodGet {
-		return false
-	}
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q["server"]) > 1 || len(q["type"]) > 1 {
-		return false
-	}
-	req := publicRequest(q)
-	return req.Platform == "netease" && music.Supports(req.Platform, req.Type) &&
-		req.Type != "url" && req.Type != "fm"
-}
-
 func contributionPath(path string) bool {
 	return path == "/admin/contribute" || path == "/admin/contributions" || path == "/admin/contributions/revoke"
 }
 
 func (s *Server) programmatic(w http.ResponseWriter, r *http.Request) {
-	w, finish := s.observe(w, r)
-	defer finish()
 	w.Header().Set("Cache-Control", "no-store, private")
 	path := r.URL.Path
 	write := path == "/admin/fm" || path == "/admin/contribute" || path == "/admin/contributions/revoke"
@@ -151,46 +125,33 @@ func (s *Server) programmatic(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	r = r.WithContext(ctx)
-	var cookie string
 	var body []byte
-	if s.Legacy != nil {
-		selected, result, err := s.Legacy.Authorize(r)
-		if err != nil {
-			s.upstreamError(w, path, "", err)
-			return
-		}
-		if result != nil {
-			jsonResponse(w, result.Status, result.Body)
-			return
-		}
-		cookie = selected
-	} else {
-		if !s.Verifier.Preflight(r) {
-			authError(w, auth.Required)
-			return
-		}
-		if write {
-			_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
-			var err error
-			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-			if err != nil {
-				switch {
-				case errors.As(err, new(*http.MaxBytesError)):
-					fail(w, 413, "REQUEST_BODY_TOO_LARGE", "请求体超过 1 MiB")
-				case isTimeout(err):
-					fail(w, 408, "REQUEST_BODY_TIMEOUT", "读取请求体超时")
-				default:
-					fail(w, 400, "INVALID_REQUEST", "读取请求体失败")
-				}
-				return
-			}
-		}
-		if code := s.Verifier.Verify(r, body); code != "" {
-			authError(w, code)
-			return
-		}
-		cookie = strings.TrimSpace(r.Header.Get("X-OpenMusic-Cookie"))
+	if !s.Verifier.Preflight(r) {
+		authError(w, auth.Required)
+		return
 	}
+	if write {
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(10 * time.Second))
+		var err error
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			switch {
+			case errors.As(err, new(*http.MaxBytesError)):
+				fail(w, 413, "REQUEST_BODY_TOO_LARGE", "请求体超过 1 MiB")
+			case isTimeout(err):
+				fail(w, 408, "REQUEST_BODY_TIMEOUT", "读取请求体超时")
+			default:
+				fail(w, 400, "INVALID_REQUEST", "读取请求体失败")
+			}
+			return
+		}
+	}
+	if code := s.Verifier.Verify(r, body); code != "" {
+		authError(w, code)
+		return
+	}
+	cookie := strings.TrimSpace(r.Header.Get("X-OpenMusic-Cookie"))
+
 	switch path {
 	case "/test":
 		jsonResponse(w, 200, map[string]string{"status": "ok", "api": "/api"})
@@ -261,7 +222,7 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request, cookie string) {
 		return
 	}
 	var result music.Result
-	if s.Legacy != nil || room {
+	if room {
 		result, err = source.Provider.Lookup(r.Context(), req)
 	} else {
 		result, err = source.Accounts.Lookup(r.Context(), req, source.Provider)

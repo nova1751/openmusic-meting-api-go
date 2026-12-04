@@ -52,14 +52,8 @@ type Verifier struct {
 	mu          sync.Mutex
 	seen        map[[sha256.Size]byte]struct{}
 	order       list.List
-	tokenValid  func() bool
-	storedToken func(string) bool
-}
-
-// SetTokenValidity installs a fail-closed validity check before the server is
-// started. It is useful when importing a revocable token from existing data.
-func (v *Verifier) SetTokenValidity(check func() bool) {
-	v.tokenValid = check
+	storedToken func(string) (string, bool)
+	tokenUsed   func(string)
 }
 
 // SetAssertionSetting installs the live administrator setting before serving.
@@ -74,8 +68,11 @@ func (v *Verifier) signedRequired() bool {
 	return v.requireAssertion
 }
 
-func (v *Verifier) SetStoredTokenLookup(check func(string) bool) {
-	v.storedToken = check
+// SetStoredTokens accepts tokens kept by the admin in addition to the
+// configured one. lookup returns the stored token's id; used is called once
+// for every request that a stored token authorises.
+func (v *Verifier) SetStoredTokens(lookup func(token string) (id string, ok bool), used func(id string)) {
+	v.storedToken, v.tokenUsed = lookup, used
 }
 
 func New(token string, requireAssertion bool) *Verifier {
@@ -97,26 +94,41 @@ func bearer(r *http.Request) string {
 
 // Preflight checks the bearer and required headers before a handler reads its body.
 func (v *Verifier) Preflight(r *http.Request) bool {
-	return v.preflight(r, v.signedRequired())
+	_, ok := v.preflight(r, v.signedRequired())
+	return ok
 }
 
-func (v *Verifier) preflight(r *http.Request, required bool) bool {
+// preflight checks the bearer token; id names the stored token that matched.
+func (v *Verifier) preflight(r *http.Request, required bool) (id string, ok bool) {
 	token := bearer(r)
 	if token == "" || len(token) > 1024 || required &&
 		(r.Header.Get("X-OpenMusic-Assertion") == "" || r.Header.Get("X-OpenMusic-Signature") == "") {
-		return false
+		return "", false
 	}
 	digest := sha256.Sum256([]byte(token))
-	return subtle.ConstantTimeCompare(digest[:], v.tokenHash[:]) == 1 &&
-		(v.tokenValid == nil || v.tokenValid()) || v.storedToken != nil && v.storedToken(token)
+	if subtle.ConstantTimeCompare(digest[:], v.tokenHash[:]) == 1 {
+		return "", true
+	}
+	if v.storedToken != nil {
+		return v.storedToken(token)
+	}
+	return "", false
+}
+
+func (v *Verifier) used(id string) {
+	if id != "" && v.tokenUsed != nil {
+		v.tokenUsed(id)
+	}
 }
 
 func (v *Verifier) Verify(r *http.Request, body []byte) string {
 	required := v.signedRequired()
-	if !v.preflight(r, required) {
+	id, ok := v.preflight(r, required)
+	if !ok {
 		return Required
 	}
 	if !required {
+		v.used(id)
 		return ""
 	}
 	encoded := r.Header.Get("X-OpenMusic-Assertion")
@@ -184,5 +196,6 @@ func (v *Verifier) Verify(r *http.Request, body []byte) string {
 	}
 	v.seen[key] = struct{}{}
 	v.order.PushBack(entry{key: key, expires: now.Add(window * 2)})
+	v.used(id)
 	return ""
 }

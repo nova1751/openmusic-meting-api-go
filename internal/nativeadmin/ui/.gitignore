@@ -1,0 +1,2 @@
+# Vite output from web/admin; built by CI, the Dockerfile and scripts/build-release.sh.
+/dist/

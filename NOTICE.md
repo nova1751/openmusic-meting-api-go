@@ -5,12 +5,6 @@ request formats in OpenMusic-Meting-API at
 [fb1d08dcf81ea1f63a75fb344f7a60b49492d9f5](https://github.com/qq01-hub/OpenMusic-Meting-API/tree/fb1d08dcf81ea1f63a75fb344f7a60b49492d9f5).
 The upstream package identifies xizeyoupan as the package author and declares MIT.
 
-The optional compatibility image downloads the original repository at that
-revision. Its Folia-derived QRC implementation retains its own AGPL-3.0
-license and attribution. See the upstream
-[Folia notice](https://github.com/qq01-hub/OpenMusic-Meting-API/blob/fb1d08dcf81ea1f63a75fb344f7a60b49492d9f5/src/vendor/folia/NOTICE.md)
-and [license](https://github.com/qq01-hub/OpenMusic-Meting-API/blob/fb1d08dcf81ea1f63a75fb344f7a60b49492d9f5/src/vendor/folia/LICENSE).
-
 ## go-qrcode
 
 The native administrator uses github.com/skip2/go-qrcode:

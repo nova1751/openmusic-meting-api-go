@@ -2,17 +2,23 @@ package nativeadmin
 
 import (
 	"context"
-	"log/slog"
 	"net/http"
 	"time"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
+var qrNotes = map[string]string{
+	"netease": "网易云扫码登录", "tencent": "QQ 音乐扫码登录", "kugou": "酷狗扫码登录", "qishui": "汽水扫码登录",
+}
+
+// createQR starts a scan-to-login flow for one platform; a session holds at most one.
 func (a *Admin) createQR(w http.ResponseWriter, r *http.Request, s *session) {
-	var input struct{ Platform string }
-	if decode(r, &input) != nil {
-		reject(w, 400, "二维码请求无效")
+	var input adminapi.CreateQRRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "二维码请求无效")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
@@ -20,116 +26,129 @@ func (a *Admin) createQR(w http.ResponseWriter, r *http.Request, s *session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clearQR()
+	var err error
 	switch input.Platform {
-	case "", "netease":
-		qr, err := a.client.CreateQR(ctx)
-		if err != nil {
-			reject(w, 502, "无法创建网易云二维码，请稍后重试")
+	case adminapi.PlatformNetease:
+		s.qr, err = a.Netease.CreateQR(ctx)
+	case adminapi.PlatformKugou:
+		if a.Kugou == nil {
+			writeError(w, http.StatusNotImplemented, "酷狗扫码服务未配置")
 			return
 		}
-		s.qr, s.kugouQR, s.qrSaved = qr, nil, false
-	case "kugou":
-		if a.kugou == nil {
-			reject(w, 501, "酷狗扫码服务未配置")
+		s.kugouQR, err = a.Kugou.CreateQR(ctx)
+	case adminapi.PlatformTencent:
+		if a.Tencent == nil {
+			writeError(w, http.StatusNotImplemented, "QQ 音乐扫码服务未配置")
 			return
 		}
-		qr, err := a.kugou.CreateQR(ctx)
-		if err != nil {
-			reject(w, 502, "无法创建酷狗二维码，请稍后重试")
+		s.qqQR, err = a.Tencent.CreateQR(ctx)
+	case adminapi.PlatformQishui:
+		if a.QishuiQR == nil {
+			writeError(w, http.StatusNotImplemented, "汽水扫码需要配置 Chromium 和安全组件")
 			return
 		}
-		s.qr, s.kugouQR, s.qrSaved = nil, qr, false
-	case "tencent":
-		if a.tencent == nil {
-			reject(w, 501, "QQ 音乐扫码服务未配置")
-			return
-		}
-		qr, err := a.tencent.CreateQR(ctx)
-		if err != nil {
-			reject(w, 502, "无法创建 QQ 音乐二维码，请稍后重试")
-			return
-		}
-		s.qr, s.kugouQR, s.qqQR, s.qrSaved = nil, nil, qr, false
-	case "qishui":
-		if a.qishui == nil {
-			reject(w, 501, "汽水扫码安全组件未配置")
-			return
-		}
-		qr, err := a.qishui.CreateQR(ctx)
-		if err != nil {
-			slog.Warn("qishui QR not available", "error", err)
-			reject(w, 502, "无法创建汽水二维码")
-			return
-		}
-		s.qr, s.kugouQR, s.qishuiQR, s.qrSaved = nil, nil, qr, false
+		s.qishuiQR, err = a.QishuiQR.CreateQR(ctx)
 	default:
-		reject(w, 400, "不支持此平台扫码")
+		writeError(w, http.StatusBadRequest, "不支持这个平台的扫码登录")
 		return
 	}
-	reply(w, 200, map[string]any{"success": true})
+	if err != nil {
+		s.clearQR()
+		a.Logger.Warn("QR login unavailable", "platform", input.Platform, "error", err)
+		writeError(w, http.StatusBadGateway, "无法创建二维码，请稍后重试")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *Admin) pollKugouQR(w http.ResponseWriter, r *http.Request, s *session) {
+func (a *Admin) qrImage(w http.ResponseWriter, r *http.Request, s *session) {
+	s.mu.Lock()
+	var link string
+	switch {
+	case s.qqQR != nil:
+		png := s.qqQR.PNG()
+		s.mu.Unlock()
+		writePNG(w, png)
+		return
+	case s.qr != nil:
+		link = s.qr.URL()
+	case s.kugouQR != nil:
+		link = s.kugouQR.URL()
+	case s.qishuiQR != nil:
+		link = s.qishuiQR.URL()
+	}
+	s.mu.Unlock()
+	if link == "" {
+		writeError(w, http.StatusNotFound, "请先创建二维码")
+		return
+	}
+	png, err := qrcode.Encode(link, qrcode.Medium, 256)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writePNG(w, png)
+}
+
+// pollQR asks the platform for the scan state and stores the account once
+// the login is confirmed.
+func (a *Admin) pollQR(w http.ResponseWriter, r *http.Request, s *session) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
-	status, cookie, err := a.kugou.PollQR(ctx, s.kugouQR)
-	if err != nil {
-		reject(w, 502, "扫码状态查询失败，请重试")
-		return
-	}
-	a.saveQR(w, ctx, s, "kugou", "酷狗扫码登录", status, cookie)
-}
-
-func (s *session) closeQR() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.clearQR()
-}
-
-func (s *session) clearQR() {
-	s.qishuiVerifyKey = ""
-	if s.qishuiQR != nil {
-		s.qishuiQR.Close()
-		s.qishuiQR = nil
+	if s.qrSaved {
+		writeJSON(w, http.StatusOK, adminapi.QRPollResponse{Status: adminapi.QRStatusConfirmed})
+		return
 	}
-	if s.qqQR != nil {
-		s.qqQR.Close()
-		s.qqQR = nil
+	var platform, status, cookie string
+	var err error
+	switch {
+	case s.qr != nil:
+		platform = "netease"
+		result, pollErr := a.Netease.PollQR(ctx, s.qr)
+		status, cookie, err = result.Status, result.Cookie, pollErr
+	case s.kugouQR != nil:
+		platform = "kugou"
+		status, cookie, err = a.Kugou.PollQR(ctx, s.kugouQR)
+	case s.qqQR != nil:
+		platform = "tencent"
+		status, cookie = s.qqQR.Poll()
+	case s.qishuiQR != nil:
+		platform = "qishui"
+		status, cookie, err = s.qishuiQR.Poll(ctx)
+	default:
+		writeError(w, http.StatusNotFound, "请先创建二维码")
+		return
 	}
-}
-
-func (a *Admin) saveQR(w http.ResponseWriter, ctx context.Context, s *session, platform, note, status, cookie string) {
-	if platform == "qishui" && status == "second_verify" {
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "扫码状态查询失败，请重试")
+		return
+	}
+	response := adminapi.QRPollResponse{Status: adminapi.QRStatus(status)}
+	switch {
+	case platform == "qishui" && status == string(adminapi.QRStatusSecondVerify):
 		if s.qishuiVerifyKey == "" {
-			var err error
-			s.qishuiVerifyKey, err = secureRandom(32)
-			if err != nil {
-				reject(w, 503, "无法创建验证会话")
+			if s.qishuiVerifyKey, err = randomToken(32); err != nil {
+				a.internalError(w, r, err)
 				return
 			}
 		}
-		reply(w, 200, map[string]any{"success": true, "status": status, "verifyKey": s.qishuiVerifyKey})
-		return
-	}
-	if status == "confirmed" {
+		response.VerifyKey = s.qishuiVerifyKey
+	case status == string(adminapi.QRStatusConfirmed):
 		profile, err := a.checkAccount(ctx, platform, cookie)
 		if err != nil {
-			reject(w, 502, "音源账号验证失败，请重试")
+			writeError(w, http.StatusBadGateway, "扫码成功，但平台未能验证账号，请重新扫码")
 			return
 		}
-		a.writeMu.Lock()
-		_, err = migrate.SaveAccount(a.dataDir, a.keyFile, a.keyValue, "", migrate.AccountChange{
-			Cookie: cookie, Platform: platform, Username: s.username, MatchUserID: profile.UserID, Note: &note, Profile: &profile,
-		})
-		a.writeMu.Unlock()
-		if accountError(w, err) {
+		_, _, err = a.Store.SaveAccount(ctx, store.NewAccount{Platform: platform, Cookie: cookie, Note: qrNotes[platform],
+			CreatedBy: s.username, Profile: storedProfile(profile)})
+		if a.accountError(w, r, err) {
 			return
 		}
 		s.clearQR()
-		s.kugouQR, s.qrSaved = nil, true
-		if err := a.backup(); err != nil {
-			slog.Warn("music account backup failed", "error", err)
-		}
+		s.qrSaved = true
+		a.requestBackup()
 	}
-	reply(w, 200, map[string]any{"success": true, "status": status})
+	writeJSON(w, http.StatusOK, response)
 }

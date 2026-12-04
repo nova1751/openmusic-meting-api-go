@@ -1,156 +1,129 @@
 package nativeadmin
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"net/http"
-	"path/filepath"
-	"slices"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/migrate"
-	"golang.org/x/crypto/scrypt"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
-
-func newNodePassword(password string) (string, error) {
-	raw := make([]byte, 16)
-	rand.Read(raw)
-	salt := hex.EncodeToString(raw)
-	result, err := scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, 32)
-	if err != nil {
-		return "", err
-	}
-	return "scrypt:v1:" + salt + ":" + hex.EncodeToString(result), nil
-}
 
 func validUsername(name string) bool {
 	return len(name) > 0 && len(name) <= 128 && name == strings.TrimSpace(name) && !strings.ContainsAny(name, "/\\\r\n\t\x00")
 }
 
-func validRole(role string) bool { return role == "admin" || role == "user" }
-
-func (a *Admin) userEntry(username string) (user, error) {
-	var users map[string]user
-	err := readFileJSON(filepath.Join(a.dataDir, "users.json"), &users)
-	return users[username], err
+func validRole(role adminapi.Role) bool {
+	return role == adminapi.RoleAdmin || role == adminapi.RoleUser
 }
 
-func (u user) passwordKey(username string) string {
-	if u.AuthKey != "" {
-		return u.AuthKey
-	}
-	return username
+func userDTO(u store.User) adminapi.User {
+	return adminapi.User{Username: u.Username, Role: adminapi.Role(u.Role), TwoFactorEnabled: u.TOTPSecret != "",
+		CreatedAt: u.CreatedAt, CreatedBy: u.CreatedBy, LastLoginAt: u.LastLoginAt}
 }
 
-func (a *Admin) userRoutes(w http.ResponseWriter, r *http.Request, s *session, current [32]byte) {
-	target := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/admin/users"), "/")
-	self := r.URL.Path == "/admin/profile"
-	if self {
-		target = s.username
-	}
-	if r.Method == http.MethodGet && !self && target == "" {
-		users, err := migrate.UserRecords(a.dataDir)
-		if accountError(w, err) {
-			return
-		}
-		items := make([]map[string]any, 0, len(users))
-		for name, record := range users {
-			items = append(items, map[string]any{"username": name, "role": record["role"], "createdAt": record["createdAt"], "lastLogin": record["lastLogin"]})
-		}
-		slices.SortFunc(items, func(a, b map[string]any) int { return strings.Compare(a["username"].(string), b["username"].(string)) })
-		reply(w, 200, map[string]any{"success": true, "data": items})
-		return
-	}
-	create := r.Method == http.MethodPost && target == "" && !self
-	update := r.Method == http.MethodPut && target != ""
-	remove := r.Method == http.MethodDelete && target != "" && !self
-	if !create && !update && !remove {
-		reject(w, 404, "接口不存在")
-		return
-	}
-	var input struct{ Username, NewUsername, Password, OldPassword, Role, Code string }
-	if !remove && (decode(r, &input) != nil || create && (!validUsername(input.Username) || input.Password == "") ||
-		input.NewUsername != "" && !validUsername(input.NewUsername) || input.Role != "" && !validRole(input.Role) ||
-		input.Password != "" && (utf8.RuneCountInString(input.Password) < 8 || len(input.Password) > 1024) ||
-		self && input.Role != "") {
-		reject(w, 400, "用户信息无效")
-		return
-	}
-	if create {
-		target = input.Username
-	}
-	a.credentialMu.Lock()
-	defer a.credentialMu.Unlock()
-	if !a.sessionValid(current, s) {
-		reject(w, 401, "会话已失效")
-		return
-	}
-	entry, err := a.userEntry(target)
-	if accountError(w, err) {
-		return
-	}
-	if remove && target == s.username {
-		reject(w, 400, "请使用另一管理员删除当前账号")
-		return
-	}
-	change := &migrate.UserChange{Username: input.NewUsername, Role: input.Role, Creator: s.username}
-	if create && change.Role == "" {
-		change.Role = "user"
-	}
-	if change.Role == "" {
-		change.Role = entry.Role
-	}
-	if self && (input.Password != "" || change.Username != "") {
-		valid, _, err := a.authenticate(target, input.OldPassword, input.Code)
-		if err != nil || !valid {
-			reject(w, 401, "请输入当前密码和双重验证码")
-			return
-		}
-	}
-	if input.Password != "" {
-		change.PasswordHash, err = newNodePassword(input.Password)
-		if accountError(w, err) {
-			return
-		}
-		var random string
-		random, err = secureRandom(16)
-		if accountError(w, err) {
-			return
-		}
-		change.AuthKey = "id:" + random
-	} else if !create && change.Username != "" && target != change.Username {
-		change.AuthKey = entry.passwordKey(target)
-	}
-	if remove {
-		change = nil
-	}
-	a.writeMu.Lock()
-	err = migrate.MutateUser(a.dataDir, target, change, create)
-	a.writeMu.Unlock()
+func (a *Admin) userError(w http.ResponseWriter, r *http.Request, err error) bool {
 	switch {
-	case errors.Is(err, migrate.ErrUserExists):
-		reject(w, 400, "用户名已存在")
-	case errors.Is(err, migrate.ErrLastAdmin):
-		reject(w, 400, "必须保留一个管理员")
-	case err != nil:
-		accountError(w, err)
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "用户名已存在")
+	case errors.Is(err, store.ErrLastAdmin):
+		writeError(w, http.StatusBadRequest, "至少需要保留一个管理员")
 	default:
-		if !create {
-			a.revokeOtherSessions(target, [32]byte{})
-		}
-		data := map[string]any{}
-		if change != nil {
-			name := target
-			if change.Username != "" {
-				name = change.Username
-			}
-			data["username"], data["role"] = name, change.Role
-			if name != target {
-				data["renamed"] = true
-			}
-		}
-		reply(w, 200, map[string]any{"success": true, "data": data})
+		return a.storeError(w, r, err, "用户不存在")
 	}
+	return true
+}
+
+func (a *Admin) listUsers(w http.ResponseWriter, r *http.Request, _ *session) {
+	users, err := a.Store.Users(r.Context())
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	out := make([]adminapi.User, len(users))
+	for i, u := range users {
+		out[i] = userDTO(u)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *Admin) createUser(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.CreateUserRequest
+	if decodeJSON(r, &input) != nil || !validUsername(input.Username) || !validRole(input.Role) {
+		writeError(w, http.StatusBadRequest, "用户名或角色无效")
+		return
+	}
+	if !validPassword(input.Password) {
+		writeError(w, http.StatusBadRequest, "密码需要 8 到 1024 个字符")
+		return
+	}
+	hash, err := hashPassword(input.Password)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	u, err := a.Store.CreateUser(r.Context(), store.User{Username: input.Username, Role: string(input.Role), PasswordHash: hash, CreatedBy: s.username})
+	if a.userError(w, r, err) {
+		return
+	}
+	a.requestBackup()
+	writeJSON(w, http.StatusCreated, userDTO(u))
+}
+
+// updateUser changes a role or resets a password. Every session of that user
+// ends so the change applies immediately.
+func (a *Admin) updateUser(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.UpdateUserRequest
+	if decodeJSON(r, &input) != nil || input.Role == nil && input.Password == nil ||
+		input.Role != nil && !validRole(*input.Role) {
+		writeError(w, http.StatusBadRequest, "请提供有效的角色或密码")
+		return
+	}
+	var hash string
+	if input.Password != nil {
+		if !validPassword(*input.Password) {
+			writeError(w, http.StatusBadRequest, "密码需要 8 到 1024 个字符")
+			return
+		}
+		var err error
+		if hash, err = hashPassword(*input.Password); err != nil {
+			a.internalError(w, r, err)
+			return
+		}
+	}
+	username := r.PathValue("username")
+	u, err := a.Store.UpdateUser(r.Context(), username, func(u *store.User) error {
+		if input.Role != nil {
+			u.Role = string(*input.Role)
+		}
+		if hash != "" {
+			u.PasswordHash = hash
+		}
+		return nil
+	})
+	if a.userError(w, r, err) {
+		return
+	}
+	// Resetting your own password keeps this session; a role change always
+	// ends it because the session carries the role.
+	var keep *session
+	if username == s.username && input.Role == nil {
+		keep = s
+	}
+	a.sessions.revoke(username, keep)
+	a.requestBackup()
+	writeJSON(w, http.StatusOK, userDTO(u))
+}
+
+func (a *Admin) deleteUser(w http.ResponseWriter, r *http.Request, s *session) {
+	username := r.PathValue("username")
+	if username == s.username {
+		writeError(w, http.StatusBadRequest, "不能删除当前登录的账号")
+		return
+	}
+	if a.userError(w, r, a.Store.DeleteUser(r.Context(), username)) {
+		return
+	}
+	a.sessions.revoke(username, nil)
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
 }

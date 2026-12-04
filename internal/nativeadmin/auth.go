@@ -1,262 +1,255 @@
 package nativeadmin
 
 import (
-	"crypto/hmac"
-	"crypto/pbkdf2"
-	"crypto/rand"
-	"crypto/sha1"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base32"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"sync"
+	"net/http"
+	"net/url"
 	"time"
-	"unicode/utf16"
 
-	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
-	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
-	"github.com/nova1751/openmusic-meting-api-go/internal/qishui"
-	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
-	"golang.org/x/crypto/scrypt"
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
-const passwordIterations = 310000
+const totpAttempts = 5
 
-type user struct {
-	AuthKey          string `json:"goAuthKey"`
-	Password         string `json:"password"`
-	Role             string `json:"role"`
-	TwoFactorEnabled bool   `json:"twoFactorEnabled"`
-	TwoFactorSecret  string `json:"twoFactorSecret"`
+func sessionDTO(s *session) adminapi.Session {
+	return adminapi.Session{Username: s.username, Role: adminapi.Role(s.role), CSRF: s.csrf}
 }
 
-type passwordRecord struct {
-	Salt       string `json:"salt"`
-	Hash       string `json:"hash"`
-	Iterations int    `json:"iterations"`
-}
-
-type session struct {
-	qqWindow        *tencent.VerificationWindow
-	qqWindowID      string
-	role            string
-	qishuiVerifyKey string
-	mu              sync.Mutex
-	username        string
-	csrf            string
-	expires         time.Time
-	qr              *netease.QRSession
-	kugouQR         *kugou.QRSession
-	qqQR            *tencent.QRSession
-	qishuiQR        *qishui.QRSession
-	qrSaved         bool
-	pendingTOTP     string
-	totpAttempts    int
-}
-
-type loginAttempt struct {
-	count       int
-	lockedUntil time.Time
-}
-
-func readFileJSON(path string, value any) error {
-	file, err := os.Open(path)
+// checkCredentials verifies a password and, when enabled, a TOTP code. A
+// valid password without a required code returns needCode. Legacy hashes are
+// upgraded after a successful check.
+func (a *Admin) checkCredentials(r *http.Request, username, password, code string) (u store.User, ok, needCode bool, err error) {
+	a.loginMu.Lock()
+	defer a.loginMu.Unlock()
+	if a.sessions.locked(username) {
+		return u, false, false, nil
+	}
+	u, err = a.Store.User(r.Context(), username)
+	if errors.Is(err, store.ErrNotFound) {
+		burnPasswordCheck(password)
+		a.sessions.failed(username)
+		return u, false, false, nil
+	}
 	if err != nil {
-		return err
+		return u, false, false, err
 	}
-	defer file.Close()
-	decoder := json.NewDecoder(io.LimitReader(file, 1<<20))
-	if err := decoder.Decode(value); err != nil {
-		return err
+	ok, rehash := verifyPassword(password, u.PasswordHash)
+	if ok && u.TOTPSecret != "" {
+		if code == "" {
+			return u, false, true, nil
+		}
+		step, valid := totpStep(u.TOTPSecret, code, time.Now())
+		ok = valid && a.Store.UseTOTPStep(r.Context(), username, step) == nil
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return errors.New("trailing JSON data")
+	if !ok {
+		a.sessions.failed(username)
+		return u, false, false, nil
 	}
-	return nil
+	a.sessions.succeeded(username)
+	if rehash {
+		if hash, err := hashPassword(password); err == nil {
+			_, err = a.Store.UpdateUser(r.Context(), username, func(u *store.User) error { u.PasswordHash = hash; return nil })
+			if err != nil {
+				a.Logger.Warn("could not upgrade password hash", "error", err)
+			}
+		}
+	}
+	return u, true, false, nil
 }
 
-func secureRandom(size int) (string, error) {
-	b := make([]byte, size)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+func (a *Admin) login(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.LoginRequest
+	if decodeJSON(r, &input) != nil || input.Username == "" || len(input.Username) > 128 ||
+		input.Password == "" || len(input.Password) > 1024 || len(input.Code) > 10 {
+		writeError(w, http.StatusBadRequest, "请输入有效的登录信息")
+		return
 	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-func legacyHash(password string) string {
-	var hash int32
-	for _, code := range utf16.Encode([]rune(password)) {
-		hash = hash*31 + int32(code)
+	u, ok, needCode, err := a.checkCredentials(r, input.Username, input.Password, input.Code)
+	switch {
+	case err != nil:
+		a.internalError(w, r, err)
+		return
+	case needCode:
+		writeJSON(w, http.StatusOK, adminapi.LoginResponse{Require2FA: true})
+		return
+	case !ok:
+		writeError(w, http.StatusUnauthorized, "用户名、密码或验证码错误，多次失败后会暂时锁定")
+		return
 	}
-	return strconv.FormatInt(int64(hash), 16)
-}
-
-func verifyNodePassword(password, stored string) bool {
-	const prefix = "scrypt:v1:"
-	encoded, isScrypt := strings.CutPrefix(stored, prefix)
-	if !isScrypt {
-		return equal(legacyHash(password), stored)
+	s, err := a.sessions.create(w, u.Username, u.Role)
+	if errors.Is(err, errTooManySessions) {
+		writeError(w, http.StatusServiceUnavailable, "登录会话过多，请稍后重试")
+		return
 	}
-	salt, digest, ok := strings.Cut(encoded, ":")
-	if !ok || len(salt) != 32 || len(digest) != 64 {
-		return false
-	}
-	if _, err := hex.DecodeString(salt); err != nil {
-		return false
-	}
-	expected, err := hex.DecodeString(digest)
 	if err != nil {
-		return false
+		a.internalError(w, r, err)
+		return
 	}
-	// Node passes the hexadecimal salt as UTF-8, with these scrypt defaults.
-	actual, err := scrypt.Key([]byte(password), []byte(salt), 16384, 8, 1, len(expected))
-	return err == nil && subtle.ConstantTimeCompare(actual, expected) == 1
+	if err := a.Store.RecordLogin(r.Context(), u.Username); err != nil {
+		a.Logger.Warn("could not record login time", "error", err)
+	}
+	dto := sessionDTO(s)
+	writeJSON(w, http.StatusOK, adminapi.LoginResponse{Session: &dto})
 }
 
-func equal(a, b string) bool {
-	aHash, bHash := sha256.Sum256([]byte(a)), sha256.Sum256([]byte(b))
-	return subtle.ConstantTimeCompare(aHash[:], bHash[:]) == 1
+func (a *Admin) currentSession(w http.ResponseWriter, _ *http.Request, s *session) {
+	writeJSON(w, http.StatusOK, sessionDTO(s))
 }
 
-func totpValid(secret, code string) bool {
-	if len(code) != 6 {
-		return false
-	}
-	for _, r := range code {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.TrimRight(strings.ToUpper(secret), "="))
-	if err != nil || len(key) == 0 {
-		return false
-	}
-	match := 0
-	for delta := int64(-1); delta <= 1; delta++ {
-		var counter [8]byte
-		binary.BigEndian.PutUint64(counter[:], uint64(time.Now().Unix()/30+delta))
-		mac := hmac.New(sha1.New, key)
-		_, _ = mac.Write(counter[:])
-		digest := mac.Sum(nil)
-		offset := digest[len(digest)-1] & 15
-		value := (binary.BigEndian.Uint32(digest[offset:offset+4]) & 0x7fffffff) % 1000000
-		expected := fmt.Sprintf("%06d", value)
-		match |= subtle.ConstantTimeCompare([]byte(expected), []byte(code))
-	}
-	return match == 1
+func (a *Admin) logout(w http.ResponseWriter, _ *http.Request, s *session) {
+	a.sessions.end(w, s)
+	w.WriteHeader(http.StatusNoContent)
 }
 
-func writePasswords(path string, records map[string]passwordRecord) error {
-	data, err := json.Marshal(records)
+func (a *Admin) changePassword(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.ChangePasswordRequest
+	if decodeJSON(r, &input) != nil || input.CurrentPassword == "" || len(input.CurrentPassword) > 1024 {
+		writeError(w, http.StatusBadRequest, "请输入当前密码")
+		return
+	}
+	if !validPassword(input.NewPassword) {
+		writeError(w, http.StatusBadRequest, "新密码需要 8 到 1024 个字符")
+		return
+	}
+	if !a.reauthenticate(w, r, s, input.CurrentPassword, input.Code) {
+		return
+	}
+	hash, err := hashPassword(input.NewPassword)
 	if err != nil {
-		return err
+		a.internalError(w, r, err)
+		return
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".admin-auth-*")
-	if err != nil {
-		return err
+	_, err = a.Store.UpdateUser(r.Context(), s.username, func(u *store.User) error { u.PasswordHash = hash; return nil })
+	if a.storeError(w, r, err, "用户不存在") {
+		return
 	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err := f.Chmod(0600); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	a.sessions.revoke(s.username, s)
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *Admin) authenticate(username, password, code string) (bool, bool, error) {
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
-	var users map[string]user
-	if err := readFileJSON(filepath.Join(a.dataDir, "users.json"), &users); err != nil {
-		return false, false, err
+// reauthenticate confirms the signed-in user's password (and TOTP code) before
+// a sensitive change. It writes the error response itself.
+func (a *Admin) reauthenticate(w http.ResponseWriter, r *http.Request, s *session, password, code string) bool {
+	_, ok, needCode, err := a.checkCredentials(r, s.username, password, code)
+	switch {
+	case err != nil:
+		a.internalError(w, r, err)
+	case needCode:
+		writeError(w, http.StatusForbidden, "请输入双重验证码")
+	case !ok:
+		writeError(w, http.StatusForbidden, "当前密码或验证码错误")
+	case !a.sessions.valid(s):
+		writeError(w, http.StatusUnauthorized, "会话已失效，请重新登录")
+	default:
+		return true
 	}
-	entry, exists := users[username]
-	key := sha256.Sum256([]byte(username))
-	if !exists {
-		key = sha256.Sum256([]byte("unknown administrator"))
+	return false
+}
+
+func (a *Admin) twoFactorStatus(w http.ResponseWriter, r *http.Request, s *session) {
+	u, err := a.Store.User(r.Context(), s.username)
+	if a.storeError(w, r, err, "用户不存在") {
+		return
 	}
-	state := a.attempts[key]
-	if state.lockedUntil.After(time.Now()) {
-		return false, false, nil
+	writeJSON(w, http.StatusOK, adminapi.TwoFactorStatus{Enabled: u.TOTPSecret != ""})
+}
+
+func (a *Admin) setupTwoFactor(w http.ResponseWriter, r *http.Request, s *session) {
+	u, err := a.Store.User(r.Context(), s.username)
+	if a.storeError(w, r, err, "用户不存在") {
+		return
 	}
-	passwordPath := filepath.Join(a.dataDir, "go-admin-auth.json")
-	records := map[string]passwordRecord{}
-	if err := readFileJSON(passwordPath, &records); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, false, err
+	if u.TOTPSecret != "" {
+		writeError(w, http.StatusConflict, "双重验证已启用")
+		return
 	}
-	if records == nil {
-		return false, false, errors.New("invalid administrator password data")
+	secret, err := newTOTPSecret()
+	if err != nil {
+		a.internalError(w, r, err)
+		return
 	}
-	valid := false
-	authKey := entry.passwordKey(username)
-	if record, ok := records[authKey]; ok {
-		salt, saltErr := base64.RawURLEncoding.DecodeString(record.Salt)
-		expected, hashErr := base64.RawURLEncoding.DecodeString(record.Hash)
-		if saltErr != nil || hashErr != nil || len(salt) != 16 || len(expected) != 32 ||
-			record.Iterations < 100000 || record.Iterations > 1000000 {
-			return false, false, errors.New("invalid administrator password record")
+	s.mu.Lock()
+	s.pendingTOTP, s.totpAttempts = secret, 0
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, adminapi.TwoFactorSetup{Secret: secret})
+}
+
+func (a *Admin) twoFactorQR(w http.ResponseWriter, r *http.Request, s *session) {
+	s.mu.Lock()
+	secret := s.pendingTOTP
+	s.mu.Unlock()
+	if secret == "" {
+		writeError(w, http.StatusNotFound, "请先生成双重验证密钥")
+		return
+	}
+	uri := url.URL{Scheme: "otpauth", Host: "totp", Path: "/OpenMusic:" + s.username,
+		RawQuery: url.Values{"secret": {secret}, "issuer": {"OpenMusic"}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}.Encode()}
+	png, err := qrcode.Encode(uri.String(), qrcode.Medium, 256)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writePNG(w, png)
+}
+
+func (a *Admin) enableTwoFactor(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.EnableTwoFactorRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "请输入验证码")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pendingTOTP == "" {
+		writeError(w, http.StatusBadRequest, "请先生成双重验证密钥")
+		return
+	}
+	step, ok := totpStep(s.pendingTOTP, input.Code, time.Now())
+	if !ok {
+		s.totpAttempts++
+		if s.totpAttempts >= totpAttempts {
+			s.pendingTOTP = ""
 		}
-		derived, err := pbkdf2.Key(sha256.New, password, salt, record.Iterations, len(expected))
-		if err != nil {
-			return false, false, err
-		}
-		valid = subtle.ConstantTimeCompare(derived, expected) == 1
-	} else {
-		valid = exists && validRole(entry.Role) && verifyNodePassword(password, entry.Password)
+		writeError(w, http.StatusBadRequest, "验证码错误，请重试")
+		return
 	}
-	valid = valid && exists && validRole(entry.Role)
-	if valid && entry.TwoFactorEnabled && code == "" {
-		return false, true, nil
-	}
-	if valid && entry.TwoFactorEnabled {
-		valid = totpValid(entry.TwoFactorSecret, code)
-	}
-	if !valid {
-		state.count++
-		if state.count >= 5 {
-			state.lockedUntil = time.Now().Add(15 * time.Minute)
-			state.count = 0
+	secret := s.pendingTOTP
+	_, err := a.Store.UpdateUser(r.Context(), s.username, func(u *store.User) error {
+		if u.TOTPSecret != "" {
+			return store.ErrStale
 		}
-		a.attempts[key] = state
-		return false, false, nil
+		u.TOTPSecret, u.TOTPStep = secret, step
+		return nil
+	})
+	if a.storeError(w, r, err, "用户不存在") {
+		return
 	}
-	delete(a.attempts, key)
-	if _, ok := records[authKey]; !ok {
-		salt := make([]byte, 16)
-		if _, err := rand.Read(salt); err != nil {
-			return false, false, err
-		}
-		derived, err := pbkdf2.Key(sha256.New, password, salt, passwordIterations, 32)
-		if err != nil {
-			return false, false, err
-		}
-		records[authKey] = passwordRecord{Salt: base64.RawURLEncoding.EncodeToString(salt),
-			Hash: base64.RawURLEncoding.EncodeToString(derived), Iterations: passwordIterations}
-		if err := writePasswords(passwordPath, records); err != nil {
-			return false, false, err
-		}
+	s.pendingTOTP, s.totpAttempts = "", 0
+	a.sessions.revoke(s.username, s)
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *Admin) disableTwoFactor(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.DisableTwoFactorRequest
+	if decodeJSON(r, &input) != nil || input.Password == "" || len(input.Password) > 1024 {
+		writeError(w, http.StatusBadRequest, "请输入密码和验证码")
+		return
 	}
-	return true, false, nil
+	if !a.reauthenticate(w, r, s, input.Password, input.Code) {
+		return
+	}
+	_, err := a.Store.UpdateUser(r.Context(), s.username, func(u *store.User) error {
+		u.TOTPSecret, u.TOTPStep = "", 0
+		return nil
+	})
+	if a.storeError(w, r, err, "用户不存在") {
+		return
+	}
+	a.sessions.revoke(s.username, s)
+	a.requestBackup()
+	w.WriteHeader(http.StatusNoContent)
 }
