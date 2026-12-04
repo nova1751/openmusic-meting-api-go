@@ -103,8 +103,12 @@ func (a *Admin) contribute(w http.ResponseWriter, r *http.Request, body []byte) 
 		Platform: input.Platform, Cookie: input.Cookie, Note: "首页共享 · " + name, CreatedBy: name, Profile: storedProfile(profile),
 		Contribution: &store.Contribution{Key: input.Platform + ":" + profile.UserID, Contributor: name, RevokeTokenHash: store.HashToken(input.RevokeToken)},
 	})
-	if errors.Is(err, store.ErrConflict) {
+	switch {
+	case errors.Is(err, store.ErrConflict):
 		reply(w, http.StatusConflict, map[string]any{"error": "撤销令牌已被使用"})
+		return
+	case errors.Is(err, store.ErrAdminOwned):
+		reply(w, http.StatusConflict, map[string]any{"error": "这个账号已由管理员维护，无需共享"})
 		return
 	}
 	if err != nil {

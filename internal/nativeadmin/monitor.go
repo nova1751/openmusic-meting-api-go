@@ -13,7 +13,14 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
-var errCheckRunning = errors.New("an account check is already running")
+var (
+	errCheckRunning   = errors.New("an account check is already running")
+	errMonitorStopped = errors.New("the account monitor is not running")
+)
+
+// manualCheckTimeout bounds a check started from the admin; each account
+// check has its own shorter timeout.
+const manualCheckTimeout = 15 * time.Minute
 
 // monitorState is in-memory progress of the periodic account check.
 type monitorState struct {
@@ -22,10 +29,24 @@ type monitorState struct {
 	last     *int64
 	checks   int
 	errors   int
+	// runCtx is RunMonitor's context while it runs; manual checks derive from
+	// it so they stop at shutdown, and manual waits for them before RunMonitor returns.
+	runCtx context.Context
+	manual sync.WaitGroup
 }
 
-// RunMonitor checks accounts on the configured interval until ctx ends.
+// RunMonitor checks accounts on the configured interval until ctx ends. It
+// also hosts checks started with POST /admin/api/monitor/check.
 func (a *Admin) RunMonitor(ctx context.Context) {
+	a.monitor.mu.Lock()
+	a.monitor.runCtx = ctx
+	a.monitor.mu.Unlock()
+	defer func() {
+		a.monitor.mu.Lock()
+		a.monitor.runCtx = nil
+		a.monitor.mu.Unlock()
+		a.monitor.manual.Wait()
+	}()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -47,16 +68,51 @@ func (a *Admin) RunMonitor(ctx context.Context) {
 	}
 }
 
-func (a *Admin) runCheck(ctx context.Context) error {
-	a.monitor.mu.Lock()
+// reserveCheck marks a check as running; the caller must then call check.
+// Callers hold a.monitor.mu.
+func (a *Admin) reserveCheck() error {
 	if a.monitor.checking {
-		a.monitor.mu.Unlock()
 		return errCheckRunning
 	}
 	now := time.Now().UnixMilli()
 	a.monitor.checking, a.monitor.last = true, &now
 	a.monitor.checks++
+	return nil
+}
+
+func (a *Admin) runCheck(ctx context.Context) error {
+	a.monitor.mu.Lock()
+	err := a.reserveCheck()
 	a.monitor.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return a.check(ctx)
+}
+
+// startCheck reserves a check and runs it in the background, so status
+// reports it as running before startCheck returns.
+func (a *Admin) startCheck() error {
+	a.monitor.mu.Lock()
+	defer a.monitor.mu.Unlock()
+	if a.monitor.runCtx == nil {
+		return errMonitorStopped
+	}
+	if err := a.reserveCheck(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(a.monitor.runCtx, manualCheckTimeout)
+	a.monitor.manual.Go(func() {
+		defer cancel()
+		if err := a.check(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			a.Logger.Warn("account check did not complete", "error", err)
+		}
+	})
+	return nil
+}
+
+// check validates every active account; it ends the reservation made by reserveCheck.
+func (a *Admin) check(ctx context.Context) error {
 	defer func() {
 		a.monitor.mu.Lock()
 		a.monitor.checking = false
@@ -123,7 +179,8 @@ func (a *Admin) checkStored(ctx context.Context, account store.Account) (string,
 	if err != nil && cookie == original {
 		return "", err
 	}
-	patch := store.AccountPatch{Check: check, IfCookie: &original}
+	// Nobody sees a background error, so a duplicate is recorded and logged instead.
+	patch := store.AccountPatch{Check: check, IfCookie: &original, TolerateDuplicate: true}
 	event := ""
 	switch {
 	case cookie != original:
@@ -182,16 +239,18 @@ func (a *Admin) monitorStatus(w http.ResponseWriter, _ *http.Request, _ *session
 		CheckCount: a.monitor.checks, ErrorCount: a.monitor.errors})
 }
 
+// checkNow starts a check of every account and returns at once; the UI
+// follows its progress through GET /admin/api/monitor/status.
 func (a *Admin) checkNow(w http.ResponseWriter, r *http.Request, _ *session) {
-	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Second)
-	defer cancel()
-	switch err := a.runCheck(ctx); {
+	switch err := a.startCheck(); {
 	case errors.Is(err, errCheckRunning):
 		writeError(w, http.StatusConflict, "已有检查正在进行")
+	case errors.Is(err, errMonitorStopped):
+		writeError(w, http.StatusServiceUnavailable, "服务正在停止，请稍后重试")
 	case err != nil:
 		a.internalError(w, r, err)
 	default:
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(http.StatusAccepted)
 	}
 }
 

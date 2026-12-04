@@ -22,14 +22,15 @@ import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
 import type { Account, CreateAccountRequest } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
+import { accountNote, cookieText } from '@/lib/validation'
 import { PLATFORM_VALUES } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { PlatformSelect } from './platform-select'
 
 const schema = z.object({
   platform: z.enum(PLATFORM_VALUES),
-  cookie: z.string().trim().min(1, '请粘贴账号 Cookie'),
-  note: z.string().trim().max(400, '备注最多 400 个字符'),
+  cookie: z.string().trim().min(1, '请粘贴账号 Cookie').pipe(cookieText),
+  note: accountNote,
 })
 type Values = z.infer<typeof schema>
 const DEFAULTS: Values = { platform: 'netease', cookie: '', note: '' }

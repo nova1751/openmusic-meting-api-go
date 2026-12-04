@@ -284,8 +284,59 @@ func (r *reader) accounts(snap *store.Snapshot) error {
 		item.FMPriority = r.fm[a.Platform] == id && a.IsActive && (a.IsValid == nil || *a.IsValid)
 		snap.Accounts = append(snap.Accounts, item)
 	}
+	snap.Accounts = r.dedupeAccounts(snap.Accounts)
 	return nil
 }
+
+// dedupeAccounts keeps one account per upstream user, as the database
+// requires, in the same order as migration 0002: a usable account (active and
+// not known to be invalid), then the operator's, then a verified one, then the
+// most recently updated. A dropped duplicate's FM priority moves to the kept
+// account when that account is eligible.
+func (r *reader) dedupeAccounts(accounts []store.ImportedAccount) []store.ImportedAccount {
+	usable := func(a store.ImportedAccount) bool { return a.Active && (a.Valid == nil || *a.Valid) }
+	better := func(a, b store.ImportedAccount) bool {
+		switch {
+		case usable(a) != usable(b):
+			return usable(a)
+		case (a.Source == "admin") != (b.Source == "admin"):
+			return a.Source == "admin"
+		case isValid(a.Valid) != isValid(b.Valid):
+			return isValid(a.Valid)
+		case a.UpdatedAt != b.UpdatedAt:
+			return a.UpdatedAt > b.UpdatedAt
+		default:
+			return a.ID < b.ID
+		}
+	}
+	kept := map[string]int{}
+	out := make([]store.ImportedAccount, 0, len(accounts))
+	for _, a := range accounts {
+		if a.UpstreamUserID == "" {
+			out = append(out, a)
+			continue
+		}
+		key := a.Platform + "\x00" + a.UpstreamUserID
+		i, seen := kept[key]
+		if !seen {
+			kept[key] = len(out)
+			out = append(out, a)
+			continue
+		}
+		winner, loser := out[i], a
+		if better(a, out[i]) {
+			winner, loser = a, out[i]
+		}
+		if loser.FMPriority && winner.Active && (winner.Valid == nil || *winner.Valid) {
+			winner.FMPriority = true
+		}
+		out[i] = winner
+		r.warn("account %s duplicates account %s (%s user %s) and was skipped", loser.ID, winner.ID, a.Platform, a.UpstreamUserID)
+	}
+	return out
+}
+
+func isValid(v *bool) bool { return v != nil && *v }
 
 func (r *reader) open(id, platform, value string) (string, error) {
 	if !strings.HasPrefix(value, "enc:v1:") {

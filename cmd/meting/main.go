@@ -42,6 +42,7 @@ func main() {
 		return
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+	slog.SetDefault(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, logger); err != nil {
@@ -67,17 +68,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			return err
 		}
 		defer db.Close()
-		if cfg.Token == "" {
-			found, err := db.HasTokens(ctx)
-			switch {
-			case err != nil:
-				return fmt.Errorf("check API tokens: %w", err)
-			case !found && !cfg.NativeAdmin:
-				return errors.New("no API token: set METING_API_TOKEN, or enable METING_NATIVE_ADMIN and create one there")
-			case !found:
-				// The admin is the only place a token can be created, so it must start.
-				logger.Warn("no API token yet; /api rejects every request until one is created in the admin")
-			}
+		if err := checkAPIToken(ctx, cfg, db, logger); err != nil {
+			return err
 		}
 	}
 
@@ -224,6 +216,25 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	return runErr
 }
 
+// checkAPIToken refuses to start a service that could never authorise an API
+// request: without METING_API_TOKEN, a stored token or the admin to create one.
+func checkAPIToken(ctx context.Context, cfg config.Config, db *store.Store, logger *slog.Logger) error {
+	if cfg.Token != "" {
+		return nil
+	}
+	found, err := db.HasTokens(ctx)
+	switch {
+	case err != nil:
+		return fmt.Errorf("check API tokens: %w", err)
+	case !found && !cfg.NativeAdmin:
+		return errors.New("no API token: set METING_API_TOKEN, or enable METING_NATIVE_ADMIN and create one there")
+	case !found:
+		// The admin is the only place a token can be created, so it must start.
+		logger.Warn("no API token yet; /api rejects every request until one is created in the admin")
+	}
+	return nil
+}
+
 // openStore opens the database, creating the credential key on first use and
 // importing a Node.js data directory into an empty database. keyFile is the
 // key's path when it lives in a file, so backups can include it.
@@ -260,6 +271,7 @@ func openStore(ctx context.Context, cfg config.Config, logger *slog.Logger) (*st
 	if err != nil {
 		return nil, "", err
 	}
+	db.SetLogger(logger)
 	if cfg.ImportNodeDir != "" {
 		if err := importNode(ctx, cfg, db, logger); err != nil {
 			_ = db.Close()
@@ -309,6 +321,10 @@ func newAdmin(ctx context.Context, cfg config.Config, db *store.Store, keyFile s
 	if !loopback(cfg.Addr) {
 		return nil, errors.New("the native admin requires a loopback listener behind a TLS proxy")
 	}
+	if cfg.AdminClientIPHeader == "" {
+		logger.Warn("ADMIN_CLIENT_IP_HEADER is not set, so every visitor shares the proxy's address for login " +
+			"lockouts; set it to the header your reverse proxy writes (X-Forwarded-For or X-Real-IP)")
+	}
 	var qishuiQR *qishui.QRBrowser
 	if cfg.QishuiAssetsDir != "" {
 		var err error
@@ -322,6 +338,7 @@ func newAdmin(ctx context.Context, cfg config.Config, db *store.Store, keyFile s
 		QQBrowser:            tencent.NewVerificationBrowser(ctx, cfg.QishuiChromiumPath),
 		Validators:           map[string]music.AccountValidator{"tencent": qqClient.Account, "kugou": kgClient.Account, "qishui": qsClient.Account},
 		OpenMusicAuthFromEnv: cfg.AssertionFromEnv,
+		ClientIPHeader:       cfg.AdminClientIPHeader,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("initialize native admin: %w", err)
@@ -351,7 +368,8 @@ func loadSiteGateway(cfg config.Config) (sitegateway.Config, error) {
 	if err != nil {
 		return siteConfig, fmt.Errorf("invalid site gateway config: %w", err)
 	}
-	if cfg.PublicBase == nil || strings.TrimRight(cfg.PublicBase.String(), "/") != strings.TrimRight(siteConfig.PublicBase, "/") {
+	siteBase, err := config.ParseBaseURL(siteConfig.PublicBase)
+	if cfg.PublicBase == nil || err != nil || cfg.PublicBase.String() != siteBase.String() {
 		return siteConfig, errors.New("PUBLIC_BASE_URL must match the site gateway public base")
 	}
 	return siteConfig, nil

@@ -14,8 +14,16 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 )
 
-// ErrNotEligible reports an FM priority request for an inactive or invalid account.
-var ErrNotEligible = errors.New("account is inactive or invalid")
+var (
+	// ErrNotEligible reports an FM priority request for an inactive or invalid account.
+	ErrNotEligible = errors.New("account is inactive or invalid")
+	// ErrAdminOwned rejects a contribution for an upstream user whose account
+	// an operator already manages; the contributor could otherwise revoke it.
+	ErrAdminOwned = errors.New("account is managed in the admin")
+	// ErrDuplicateAccount reports a check that found the upstream user of
+	// another stored account.
+	ErrDuplicateAccount = errors.New("another account belongs to this upstream user")
+)
 
 type Account struct {
 	ID              string
@@ -78,6 +86,11 @@ type AccountPatch struct {
 	Check  *CheckResult
 	// IfCookie makes the update conditional on the current credential.
 	IfCookie *string
+	// TolerateDuplicate records a check whose upstream user already belongs to
+	// another account (without claiming that user) instead of failing with
+	// ErrDuplicateAccount. Used where keeping the cookie matters, such as QQ
+	// renewal and background monitoring.
+	TolerateDuplicate bool
 }
 
 const accountColumns = `id, platform, credential, note, active, valid, validation_error, validated_at, upstream_user_id,
@@ -136,17 +149,25 @@ func (s *Store) Credential(ctx context.Context, id string) (Account, string, err
 	return a, cookie, err
 }
 
-// SaveAccount stores a new login. A login for an upstream user (or a
-// contribution) that is already stored replaces that account's credential
-// instead of adding a duplicate; created reports which happened.
+// SaveAccount stores a new login. Each upstream user has at most one account,
+// so a login for a stored user replaces that account's credential instead of
+// adding a duplicate; created reports which happened.
+//
+// Ownership follows the most deliberate action: an operator login takes over
+// a shared account (its revocation token stops working), while a contribution
+// for an account the operator manages is refused with ErrAdminOwned. A
+// repeated contribution replaces the contributor and revocation token.
 func (s *Store) SaveAccount(ctx context.Context, in NewAccount) (account Account, created bool, err error) {
 	if !music.KnownPlatform(in.Platform) || in.Cookie == "" {
 		return Account{}, false, errors.New("invalid account")
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
-		id, err := matchAccount(ctx, tx, in)
+		id, source, err := matchAccount(ctx, tx, in)
 		if err != nil {
 			return err
+		}
+		if in.Contribution != nil && source == "admin" {
+			return ErrAdminOwned
 		}
 		now := s.millis()
 		created = id == ""
@@ -167,7 +188,7 @@ func (s *Store) SaveAccount(ctx context.Context, in NewAccount) (account Account
 			return err
 		}
 		if in.Profile != nil {
-			if err := setCheck(ctx, tx, id, CheckResult{Profile: in.Profile}, now); err != nil {
+			if _, err := setCheck(ctx, tx, id, CheckResult{Profile: in.Profile}, now, false); err != nil {
 				return err
 			}
 		}
@@ -177,6 +198,11 @@ func (s *Store) SaveAccount(ctx context.Context, in NewAccount) (account Account
 				if isUnique(err) {
 					return ErrConflict
 				}
+				return err
+			}
+		} else if source == "contribution" {
+			if _, err := tx.ExecContext(ctx, `UPDATE accounts SET source = 'admin', contribution_key = NULL, contributor = '',
+				revoke_token_hash = NULL, created_by = COALESCE(NULLIF(?, ''), created_by) WHERE id = ?`, in.CreatedBy, id); err != nil {
 				return err
 			}
 		}
@@ -189,37 +215,24 @@ func (s *Store) SaveAccount(ctx context.Context, in NewAccount) (account Account
 	return account, created, err
 }
 
-func matchAccount(ctx context.Context, tx *sql.Tx, in NewAccount) (string, error) {
+// matchAccount finds the stored account for in's upstream user, falling back
+// to the contribution key for contributions saved without a profile.
+func matchAccount(ctx context.Context, tx *sql.Tx, in NewAccount) (id, source string, err error) {
 	var query string
 	var args []any
 	switch {
-	case in.Contribution != nil:
-		query, args = "SELECT id FROM accounts WHERE contribution_key = ?", []any{in.Contribution.Key}
 	case in.Profile != nil && in.Profile.UserID != "":
-		query, args = "SELECT id FROM accounts WHERE platform = ? AND upstream_user_id = ?", []any{in.Platform, in.Profile.UserID}
+		query, args = "SELECT id, source FROM accounts WHERE platform = ? AND upstream_user_id = ?", []any{in.Platform, in.Profile.UserID}
+	case in.Contribution != nil:
+		query, args = "SELECT id, source FROM accounts WHERE contribution_key = ?", []any{in.Contribution.Key}
 	default:
-		return "", nil
+		return "", "", nil
 	}
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return "", err
+	err = tx.QueryRowContext(ctx, query, args...).Scan(&id, &source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-		ids = append(ids, id)
-	}
-	if len(ids) > 1 {
-		return "", errors.New("several stored accounts belong to this upstream user")
-	}
-	if len(ids) == 1 {
-		return ids[0], rows.Err()
-	}
-	return "", rows.Err()
+	return id, source, err
 }
 
 func newAccountID() (string, error) {
@@ -244,20 +257,39 @@ func setCredential(ctx context.Context, tx *sql.Tx, key []byte, id, platform, co
 	return err
 }
 
-func setCheck(ctx context.Context, tx *sql.Tx, id string, check CheckResult, now int64) error {
+// setCheck records a check result. When the profile's upstream user already
+// belongs to another account, a strict check fails with ErrDuplicateAccount;
+// a tolerant one records the result without claiming the upstream user and
+// reports the other account's id, so a refreshed cookie is never lost.
+func setCheck(ctx context.Context, tx *sql.Tx, id string, check CheckResult, now int64, tolerant bool) (duplicateOf string, err error) {
 	if p := check.Profile; p != nil {
+		upstream := p.UserID
+		if upstream != "" {
+			err := tx.QueryRowContext(ctx, `SELECT id FROM accounts WHERE id <> ? AND upstream_user_id = ?
+				AND platform = (SELECT platform FROM accounts WHERE id = ?) LIMIT 1`, id, upstream, id).Scan(&duplicateOf)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return "", err
+			case !tolerant:
+				return duplicateOf, ErrDuplicateAccount
+			default:
+				upstream = ""
+			}
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE accounts SET valid = 1, validation_error = '', validated_at = ?, upstream_user_id = ?,
-			nickname = ?, membership = ?, updated_at = ? WHERE id = ?`, now, p.UserID, p.Nickname, string(p.Membership), now, id)
-		return err
+			nickname = ?, membership = ?, updated_at = ? WHERE id = ?`, now, upstream, p.Nickname, string(p.Membership), now, id)
+		return duplicateOf, err
 	}
 	// Keep the nickname so the operator can still tell which login expired.
-	_, err := tx.ExecContext(ctx, `UPDATE accounts SET valid = 0, validation_error = ?, validated_at = ?, fm_priority = 0,
+	_, err = tx.ExecContext(ctx, `UPDATE accounts SET valid = 0, validation_error = ?, validated_at = ?, fm_priority = 0,
 		updated_at = ? WHERE id = ?`, check.Error, now, now, id)
-	return err
+	return "", err
 }
 
 func (s *Store) UpdateAccount(ctx context.Context, id string, patch AccountPatch) (Account, error) {
 	var account Account
+	var duplicateOf string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		current, sealed, err := scanAccount(tx.QueryRowContext(ctx, "SELECT "+accountColumns+" FROM accounts WHERE id = ?", id))
 		if err != nil {
@@ -290,7 +322,8 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, patch AccountPatch
 			}
 		}
 		if patch.Check != nil {
-			if err := setCheck(ctx, tx, id, *patch.Check, now); err != nil {
+			// Callers where keeping the cookie matters (QQ renewal, monitoring) opt in explicitly.
+			if duplicateOf, err = setCheck(ctx, tx, id, *patch.Check, now, patch.TolerateDuplicate); err != nil {
 				return err
 			}
 		}
@@ -304,6 +337,10 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, patch AccountPatch
 	})
 	if err == nil {
 		s.accountsVersion.Add(1)
+		if duplicateOf != "" {
+			s.logger().Warn("account belongs to the same upstream user as another account; delete one of them",
+				"account", id, "other", duplicateOf, "platform", account.Platform)
+		}
 	}
 	return account, err
 }
@@ -393,7 +430,10 @@ func (s *Store) PlaybackAccounts(ctx context.Context) (map[string][]music.Accoun
 		}
 		cookie, err := OpenCredential(s.key, a.ID, a.Platform, sealed)
 		if err != nil {
-			return nil, err
+			// One unreadable row must not take playback down for every platform.
+			s.logger().Warn("skipping account whose credential cannot be decrypted",
+				"account", a.ID, "platform", a.Platform, "error", err)
+			continue
 		}
 		candidates = append(candidates, candidate{a, strings.TrimSpace(cookie)})
 	}

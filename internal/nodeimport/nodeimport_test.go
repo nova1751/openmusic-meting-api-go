@@ -113,3 +113,47 @@ func TestImportNeedsTheOriginalKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestImportKeepsOneAccountPerUpstreamUser(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, "cookies.json", `{
+		"shared": {"platform":"netease","cookie":"MUSIC_U=shared","isActive":true,"isValid":true,"createdAt":1,"updatedAt":9,
+			"source":"contribution","contributionKey":"netease:42","contributionToken":"revoke-token-value-123",
+			"userInfo":{"userId":42,"isVip":true}},
+		"admin": {"platform":"netease","cookie":"MUSIC_U=admin","isActive":true,"isValid":true,"createdAt":1,"updatedAt":2,
+			"userInfo":{"userId":42,"isVip":true}},
+		"stale": {"platform":"netease","cookie":"MUSIC_U=stale","isActive":true,"isValid":false,"createdAt":1,"updatedAt":20,
+			"userInfo":{"userId":7}},
+		"fresh": {"platform":"netease","cookie":"MUSIC_U=fresh","isActive":true,"isValid":true,"createdAt":1,"updatedAt":3,
+			"userInfo":{"userId":7}},
+		"expired-admin": {"platform":"netease","cookie":"MUSIC_U=expired","isActive":true,"isValid":false,"createdAt":1,"updatedAt":30,
+			"userInfo":{"userId":9}},
+		"working-share": {"platform":"netease","cookie":"MUSIC_U=working","isActive":true,"isValid":true,"createdAt":1,"updatedAt":4,
+			"source":"contribution","contributionKey":"netease:9","contributionToken":"revoke-token-value-456",
+			"userInfo":{"userId":9}}
+	}`)
+	write(t, dir, "config.json", `{"fmPriorityCookieIds":{"netease":"shared"}}`)
+	snap, warnings, err := Read(Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]store.ImportedAccount{}
+	for _, a := range snap.Accounts {
+		ids[a.ID] = a
+	}
+	// A working contribution beats an expired operator login.
+	if len(ids) != 3 || ids["admin"].ID == "" || ids["fresh"].ID == "" || ids["working-share"].ID == "" || len(warnings) != 3 {
+		t.Fatalf("kept %v, warnings %q", ids, warnings)
+	}
+	if !ids["admin"].FMPriority {
+		t.Fatal("FM priority of the dropped duplicate should move to the kept account")
+	}
+	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "meting.db"), make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Import(context.Background(), snap); err != nil {
+		t.Fatalf("import into a database with unique upstream users: %v", err)
+	}
+}

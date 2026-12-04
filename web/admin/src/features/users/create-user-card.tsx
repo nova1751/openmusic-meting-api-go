@@ -13,10 +13,11 @@ import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
 import type { CreateUserRequest, User } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
+import { newPassword, username } from '@/lib/validation'
 
 const schema = z.object({
-  username: z.string().trim().min(1, '请输入用户名').max(128, '用户名最多 128 个字符'),
-  password: z.string().min(8, '密码至少 8 位'),
+  username,
+  password: newPassword(),
   role: z.enum(['user', 'admin']),
 })
 type Values = z.infer<typeof schema>

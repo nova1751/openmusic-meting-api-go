@@ -1,12 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { SendIcon } from 'lucide-react'
+import { useId } from 'react'
 import { useForm } from 'react-hook-form'
 import { FormField } from '@/components/form-field'
 import { ResourceState } from '@/components/resource-state'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Field, FieldGroup } from '@/components/ui/field'
+import { Field, FieldDescription, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
@@ -54,6 +55,8 @@ function WebhookForm({ initial }: { initial: Webhook }) {
     success: 'Webhook 设置已保存',
     onSuccess: result => form.reset(toInput(result)),
   })
+  const dirty = form.formState.isDirty
+  const hintId = useId()
   const test = useApiMutation({
     mutationFn: () => api.post('/webhook/test'),
     success: 'Webhook 测试消息已发送',
@@ -87,11 +90,19 @@ function WebhookForm({ initial }: { initial: Webhook }) {
             {save.isPending && <Spinner />}
             保存
           </Button>
-          <Button type="button" variant="outline" onClick={() => test.mutate()} disabled={test.isPending}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => test.mutate()}
+            // The server tests the saved settings, so unsaved edits would not be used.
+            disabled={test.isPending || dirty}
+            aria-describedby={dirty ? hintId : undefined}
+          >
             {test.isPending ? <Spinner /> : <SendIcon />}
             发送测试通知
           </Button>
         </Field>
+        {dirty && <FieldDescription id={hintId}>测试使用已保存的设置，请先保存修改。</FieldDescription>}
       </FieldGroup>
     </form>
   )

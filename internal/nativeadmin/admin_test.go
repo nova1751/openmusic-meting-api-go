@@ -58,6 +58,8 @@ type client struct {
 	admin  *Admin
 	cookie *http.Cookie
 	csrf   string
+	// forwardedFor is the X-Forwarded-For value the reverse proxy would add.
+	forwardedFor string
 }
 
 func (c *client) do(method, path string, body any) *httptest.ResponseRecorder {
@@ -71,6 +73,9 @@ func (c *client) do(method, path string, body any) *httptest.ResponseRecorder {
 	}
 	req := httptest.NewRequest(method, origin+path, reader)
 	req.Header.Set("Origin", origin)
+	if c.forwardedFor != "" {
+		req.Header.Set("X-Forwarded-For", c.forwardedFor)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -247,6 +252,7 @@ func TestTokensWorkWithTheVerifier(t *testing.T) {
 }
 
 func TestAccountsAndSettings(t *testing.T) {
+	useUIFixture(t)
 	admin, _ := newTestAdmin(t)
 	root := login(t, admin, "admin", "local-fixture-password", "")
 	expect(t, root.do(http.MethodPost, "/admin/api/accounts", adminapi.CreateAccountRequest{Platform: "kugou", Cookie: "nonsense"}), http.StatusBadRequest)

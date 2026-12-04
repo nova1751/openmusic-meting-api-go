@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '@/lib/api'
+import { api, ApiError, isSessionExpired, NETWORK_ERROR, setCsrfToken, setUnauthorizedHandler } from '@/lib/api'
+import { shouldRetry } from '@/lib/query-client'
 
 const fetchMock = vi.fn<typeof fetch>()
 
@@ -73,5 +74,44 @@ describe('api client', () => {
     respond(401, { error: '登录失败或账号暂时锁定' })
     await expect(api.post('/session', { username: 'a', password: 'b' })).rejects.toThrow('登录失败')
     expect(handler).not.toHaveBeenCalled()
+  })
+})
+
+describe('api client failures without a usable response', () => {
+  it('wraps network failures in an ApiError', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const error = await api.get('/accounts').catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: NETWORK_ERROR, message: '网络连接失败，请检查网络后重试' })
+  })
+
+  it('wraps a successful non-JSON response in an ApiError', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>sign in</html>', { status: 200 }))
+    const error = await api.get('/accounts').catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 200, message: expect.stringContaining('无法识别的响应') })
+  })
+
+  it('resolves 202 Accepted with an empty body', async () => {
+    respond(202)
+    await expect(api.post('/monitor/check')).resolves.toBeUndefined()
+  })
+
+  it('marks only session-ending 401s as expired', async () => {
+    respond(401, { error: '请先登录' })
+    expect(isSessionExpired(await api.get('/accounts').catch((cause: unknown) => cause))).toBe(true)
+    respond(401, { error: '登录失败' })
+    expect(isSessionExpired(await api.post('/session', {}).catch((cause: unknown) => cause))).toBe(false)
+    respond(403, { error: '无权限' })
+    expect(isSessionExpired(await api.get('/users').catch((cause: unknown) => cause))).toBe(false)
+  })
+})
+
+describe('query retry policy', () => {
+  it('retries network and server errors but not client errors', () => {
+    expect(shouldRetry(new ApiError('offline', NETWORK_ERROR))).toBe(true)
+    expect(shouldRetry(new ApiError('boom', 502))).toBe(true)
+    expect(shouldRetry(new ApiError('nope', 404))).toBe(false)
+    expect(shouldRetry(new Error('unknown'))).toBe(true)
   })
 })

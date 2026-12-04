@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { isSessionExpired } from '@/lib/api'
 import { errorMessage } from '@/lib/utils'
 
 interface ApiMutationOptions<TData, TVariables> {
@@ -9,17 +10,21 @@ interface ApiMutationOptions<TData, TVariables> {
   /** Success toast; a function may return undefined to stay quiet. */
   success?: string | ((data: TData, variables: TVariables) => string | undefined)
   onSuccess?: (data: TData, variables: TVariables) => void
+  /** Runs before the default error toast; return true when the error is fully handled. */
+  onError?: (error: Error, variables: TVariables) => boolean | void
 }
 
 /**
- * useMutation with the admin conventions: errors become toasts, successes may
- * toast, and the listed queries are invalidated.
+ * useMutation with the admin conventions: errors become toasts (except an
+ * expired session, which the app root reports), successes may toast, and the
+ * listed queries are invalidated.
  */
 export function useApiMutation<TData = void, TVariables = void>({
   mutationFn,
   invalidate = [],
   success,
   onSuccess,
+  onError,
 }: ApiMutationOptions<TData, TVariables>) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -30,7 +35,9 @@ export function useApiMutation<TData = void, TVariables = void>({
       if (message) toast.success(message)
       onSuccess?.(data, variables)
     },
-    onError: error => {
+    onError: (error, variables) => {
+      // An expired session has already been reported once by the app root.
+      if (isSessionExpired(error) || onError?.(error, variables) === true) return
       toast.error(errorMessage(error))
     },
   })

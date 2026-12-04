@@ -118,6 +118,7 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 | `METING_COOKIE_KEY_FILE` | `<data dir>/cookie-encryption.key`, created on first start | Credential encryption key: 32 bytes as hex or base64 |
 | `METING_COOKIE_ENCRYPTION_KEY` | Unset | The same key from the environment; takes precedence over the file and is not included in backups. The service refuses to start with a key other than the one the database was created with. |
 | `METING_NATIVE_ADMIN` | `false` | Serve the admin. Needs `METING_DATA_DIR`, an HTTPS `PUBLIC_BASE_URL` and a loopback `LISTEN_ADDR`. |
+| `ADMIN_CLIENT_IP_HEADER` | Unset | Header in which the reverse proxy passes the client address (`X-Forwarded-For` or `X-Real-IP`), used for login lockouts. See [Data directory and admin](#data-directory-and-admin). |
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | `admin`, unset | Create the first administrator when the database has no users. The password needs at least 8 characters. |
 | `NETEASE_ACCOUNTS_FILE` | Unset | NetEase account file for the account-file mode |
 | `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE`, `QISHUI_ACCOUNTS_FILE` | Unset | Account files for the other providers |
@@ -140,18 +141,23 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 | --- | --- |
 | `meting.db` | SQLite database (WAL mode). Provider credentials are encrypted with AES-256-GCM; API tokens are stored as SHA-256 hashes and passwords as Argon2id. |
 | `cookie-encryption.key` | Credential key, created with mode `0600` unless a key is configured |
-| `backups/<time>/` | Consistent database snapshots, plus a copy of the key file. The newest seven are kept. |
+| `backups/<time>/` | Consistent database snapshots, plus a copy of the key file when it lives in the data directory. The newest seven are kept. |
+| `meting.db.v<N>-<time>.bak` | Snapshot taken before a schema upgrade from version N, for rolling back to the previous release. Delete it once the upgrade is confirmed. |
 | `qishui-audio-cache/` | Bounded cache for decrypted Qishui audio |
 
-Only one process may use a data directory at a time. With backups enabled in the admin settings, a snapshot is taken at startup, after account, token or user changes, and shortly after local midnight. Back up the environment separately when the key comes from `METING_COOKIE_ENCRYPTION_KEY`.
+Only one process may use a data directory at a time. With backups enabled in the admin settings, a snapshot is taken at startup, after account, token or user changes, and shortly after local midnight. Back up the key separately when it comes from `METING_COOKIE_ENCRYPTION_KEY` or from a `METING_COOKIE_KEY_FILE` outside the data directory; backups never copy it out of where you put it.
 
-The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. QQ account renewal requires saved device and refresh credentials. See the [migration guide](./docs/MIGRATE_NODE_TO_GO.md) for Chromium and the Qishui security assets.
+The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. Failed logins lock a username only for the client that guessed wrong, and lock a client that guesses many usernames. Set `ADMIN_CLIENT_IP_HEADER` to the one header your proxy writes with the client address: `X-Real-IP` for nginx with `proxy_set_header X-Real-IP $remote_addr`, or `X-Forwarded-For` for Caddy or nginx with `$proxy_add_x_forwarded_for` (the rightmost entry is used). Only that header is trusted, because a proxy passes other client-supplied headers through. Without it every visitor shares the proxy's address, so a lockout applies to everyone. QQ account renewal requires saved device and refresh credentials. See the [migration guide](./docs/MIGRATE_NODE_TO_GO.md) for Chromium and the Qishui security assets.
 
 The optional website gateway restricts collections and media IDs and checks its shared key and Origin. An edge rate limit remains necessary; Origin can be forged outside browsers and public playback links can be copied.
 
+## Upgrading from v0.3.x
+
+The Node.js compatibility mode is gone. The service refuses to start while any of `LEGACY_URL`, `LEGACY_BRIDGE_KEY`, `METING_NODE_DATA_DIR`, `METING_NODE_TOKEN_NAME` or `ADMIN_PATH` is set, and says what replaces it. `compose.yaml` no longer passes these variables, so with Docker Compose that check cannot see them: remove them from `.env` yourself, set the admin path in the admin settings, and import the Node.js data as described below.
+
 ## Migrating from Node.js
 
-Point `METING_IMPORT_NODE_DIR` at a copy of the OpenMusic-Meting-API data directory. On the first start with an empty database, the service imports administrators (including 2FA), provider accounts, API tokens, settings and monitoring history, then logs a summary and any entries it skipped. Later starts see existing data and skip the import, so the variable can stay set. Existing passwords keep working and are rehashed with Argon2id on the next login; existing API tokens remain valid.
+Point `METING_IMPORT_NODE_DIR` at a copy of the OpenMusic-Meting-API data directory. On the first start with an empty database, the service imports administrators (including 2FA), provider accounts, API tokens, settings and monitoring history, then logs a summary and any entries it skipped. Each upstream user keeps one account: when the Node.js data holds several, the operator's is kept over a contribution, then a valid one, then the most recently updated. Later starts see existing data and skip the import, so the variable can stay set. Existing passwords keep working and are rehashed with Argon2id on the next login; existing API tokens remain valid.
 
 The import only reads the Node.js directory, and the Go service never writes back to it. After cutover, changes exist only in SQLite, so rolling back to Node.js means returning to the data as it was before the import. The [migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md) covers backup, verification, cutover and rollback.
 

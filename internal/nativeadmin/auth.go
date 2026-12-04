@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
@@ -21,15 +22,24 @@ func sessionDTO(s *session) adminapi.Session {
 // valid password without a required code returns needCode. Legacy hashes are
 // upgraded after a successful check.
 func (a *Admin) checkCredentials(r *http.Request, username, password, code string) (u store.User, ok, needCode bool, err error) {
-	a.loginMu.Lock()
-	defer a.loginMu.Unlock()
-	if a.sessions.locked(username) {
+	client := clientAddress(r, a.ClientIPHeader)
+	if a.logins.locked(username, client) {
+		return u, false, false, nil
+	}
+	select {
+	case a.passwordSlots <- struct{}{}:
+		defer func() { <-a.passwordSlots }()
+	case <-r.Context().Done():
+		return u, false, false, r.Context().Err()
+	}
+	// Requests queued behind the slots may have been locked out meanwhile.
+	if a.logins.locked(username, client) {
 		return u, false, false, nil
 	}
 	u, err = a.Store.User(r.Context(), username)
 	if errors.Is(err, store.ErrNotFound) {
 		burnPasswordCheck(password)
-		a.sessions.failed(username)
+		a.logins.failed(username, client)
 		return u, false, false, nil
 	}
 	if err != nil {
@@ -44,10 +54,10 @@ func (a *Admin) checkCredentials(r *http.Request, username, password, code strin
 		ok = valid && a.Store.UseTOTPStep(r.Context(), username, step) == nil
 	}
 	if !ok {
-		a.sessions.failed(username)
+		a.logins.failed(username, client)
 		return u, false, false, nil
 	}
-	a.sessions.succeeded(username)
+	a.logins.succeeded(username, client)
 	if rehash {
 		if hash, err := hashPassword(password); err == nil {
 			_, err = a.Store.UpdateUser(r.Context(), username, func(u *store.User) error { u.PasswordHash = hash; return nil })
@@ -61,7 +71,7 @@ func (a *Admin) checkCredentials(r *http.Request, username, password, code strin
 
 func (a *Admin) login(w http.ResponseWriter, r *http.Request, _ *session) {
 	var input adminapi.LoginRequest
-	if decodeJSON(r, &input) != nil || input.Username == "" || len(input.Username) > 128 ||
+	if decodeJSON(r, &input) != nil || input.Username == "" || utf8.RuneCountInString(input.Username) > maxUsername ||
 		input.Password == "" || len(input.Password) > 1024 || len(input.Code) > 10 {
 		writeError(w, http.StatusBadRequest, "请输入有效的登录信息")
 		return

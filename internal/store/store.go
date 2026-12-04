@@ -13,11 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -40,16 +42,30 @@ var (
 var migrations embed.FS
 
 type Store struct {
-	db  *sql.DB
-	key []byte
-	now func() time.Time
+	db   *sql.DB
+	path string
+	key  []byte
+	now  func() time.Time
 
 	settings atomic.Pointer[Settings]
+	// settingsMu orders settings writes so the cache always holds the last commit.
+	settingsMu sync.Mutex
 	// accountsVersion changes after every committed account write so callers
 	// can cache decrypted credentials.
 	accountsVersion atomic.Uint64
 	usage           tokenUsage
 	playback        playbackCache
+	log             atomic.Pointer[slog.Logger]
+}
+
+// SetLogger sets where the store reports recoverable problems; the default is slog.Default().
+func (s *Store) SetLogger(logger *slog.Logger) { s.log.Store(logger) }
+
+func (s *Store) logger() *slog.Logger {
+	if logger := s.log.Load(); logger != nil {
+		return logger
+	}
+	return slog.Default()
 }
 
 // Open creates the database file with owner-only permissions if necessary,
@@ -79,7 +95,7 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	}
 	db.SetMaxOpenConns(8)
 	db.SetConnMaxIdleTime(5 * time.Minute)
-	s := &Store{db: db, key: key, now: time.Now}
+	s := &Store{db: db, path: path, key: key, now: time.Now}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -158,6 +174,14 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if version > len(names) {
 		return fmt.Errorf("store: database schema %d is newer than this build supports (%d)", version, len(names))
+	}
+	if version > 0 && version < len(names) {
+		// Migrations may rewrite data, so an upgrade can always be rolled back.
+		snapshot := fmt.Sprintf("%s.v%d-%s.bak", s.path, version, s.now().UTC().Format("20060102T150405Z"))
+		if err := s.Backup(ctx, snapshot); err != nil {
+			return fmt.Errorf("store: snapshot before upgrading schema %d: %w", version, err)
+		}
+		s.logger().Info("database snapshot taken before a schema upgrade", "path", snapshot, "from", version, "to", len(names))
 	}
 	for i := version; i < len(names); i++ {
 		body, err := migrations.ReadFile("migrations/" + names[i])

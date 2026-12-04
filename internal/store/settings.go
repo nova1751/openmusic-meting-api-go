@@ -45,6 +45,8 @@ func scanSettings(row scanner) (Settings, error) {
 }
 
 func (s *Store) reloadSettings(ctx context.Context) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	v, err := scanSettings(s.db.QueryRowContext(ctx, "SELECT "+settingsColumns+" FROM settings WHERE id = 1"))
 	if err != nil {
 		return err
@@ -63,6 +65,8 @@ func (s *Store) Settings() Settings {
 // UpdateSettings applies change and stores the result. The database CHECK
 // constraints reject out-of-range values.
 func (s *Store) UpdateSettings(ctx context.Context, change func(*Settings) error) (Settings, error) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	var updated Settings
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error

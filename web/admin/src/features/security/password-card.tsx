@@ -11,11 +11,12 @@ import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
 import type { ChangePasswordRequest } from '@/lib/api-types'
+import { newPassword } from '@/lib/validation'
 import { otpCode } from './schemas'
 
 const baseSchema = z.object({
   currentPassword: z.string().min(1, '请输入当前密码'),
-  newPassword: z.string().min(8, '新密码至少 8 位'),
+  newPassword: newPassword('新密码'),
   code: z.string().trim(),
 })
 const withCode = baseSchema.extend({ code: otpCode })

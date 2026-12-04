@@ -20,8 +20,6 @@ const (
 	sessionCookie   = "openmusic_admin"
 	sessionLifetime = 12 * time.Hour
 	maxSessions     = 32
-	maxLoginFails   = 5
-	lockout         = 15 * time.Minute
 )
 
 var errTooManySessions = errors.New("too many sessions")
@@ -73,19 +71,13 @@ func (s *session) clearQR() {
 	s.qr, s.kugouQR, s.qrSaved = nil, nil, false
 }
 
-type loginAttempt struct {
-	count       int
-	lockedUntil time.Time
-}
-
 type sessionStore struct {
-	mu       sync.Mutex
-	byKey    map[[32]byte]*session
-	attempts map[[32]byte]loginAttempt
+	mu    sync.Mutex
+	byKey map[[32]byte]*session
 }
 
 func newSessionStore() *sessionStore {
-	return &sessionStore{byKey: map[[32]byte]*session{}, attempts: map[[32]byte]loginAttempt{}}
+	return &sessionStore{byKey: map[[32]byte]*session{}}
 }
 
 func randomToken(size int) (string, error) {
@@ -187,38 +179,4 @@ func (st *sessionStore) all() []*session {
 		}
 	}
 	return list
-}
-
-func attemptKey(username string) [32]byte { return sha256.Sum256([]byte("login\x00" + username)) }
-
-func (st *sessionStore) locked(username string) bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.attempts[attemptKey(username)].lockedUntil.After(time.Now())
-}
-
-// failed counts a wrong password; the fifth in a row locks the name for 15 minutes.
-func (st *sessionStore) failed(username string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	key := attemptKey(username)
-	state := st.attempts[key]
-	state.count++
-	if state.count >= maxLoginFails {
-		state = loginAttempt{lockedUntil: time.Now().Add(lockout)}
-	}
-	st.attempts[key] = state
-	if len(st.attempts) > 10_000 {
-		for k, v := range st.attempts {
-			if v.lockedUntil.Before(time.Now()) {
-				delete(st.attempts, k)
-			}
-		}
-	}
-}
-
-func (st *sessionStore) succeeded(username string) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	delete(st.attempts, attemptKey(username))
 }

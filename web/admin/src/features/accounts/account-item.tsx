@@ -11,13 +11,22 @@ import { AccountStatusBadges, AccountTitleBadges } from './account-badges'
 import { EditAccountDialog } from './edit-account-dialog'
 import { useAccountActions } from './use-account-actions'
 
+/** The panel-wide action that opens the QQ verification window. */
+export interface OpenQQAction {
+  /** Any account's window is being opened. */
+  pending: boolean
+  /** This account's window is being opened. */
+  opening: boolean
+  open: () => void
+}
+
 interface AccountItemProps {
   account: Account
   hasChallenge: boolean
-  onOpenQQ: () => void
+  openQQ: OpenQQAction
 }
 
-export function AccountItem({ account, hasChallenge, onOpenQQ }: AccountItemProps) {
+export function AccountItem({ account, hasChallenge, openQQ }: AccountItemProps) {
   const id = useId()
   const actions = useAccountActions(account)
   const [editing, setEditing] = useState(false)
@@ -41,8 +50,8 @@ export function AccountItem({ account, hasChallenge, onOpenQQ }: AccountItemProp
       </ItemContent>
       <ItemActions className="flex-wrap">
         {hasChallenge && (
-          <Button size="sm" onClick={onOpenQQ} disabled={actions.pending}>
-            <ShieldAlertIcon />
+          <Button size="sm" onClick={openQQ.open} disabled={actions.pending || openQQ.pending}>
+            {openQQ.opening ? <Spinner /> : <ShieldAlertIcon />}
             打开 QQ 验证
           </Button>
         )}

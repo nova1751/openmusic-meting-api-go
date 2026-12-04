@@ -7,10 +7,12 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { api, setCsrfToken, setUnauthorizedHandler } from '@/lib/api'
+import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '@/lib/api'
 import type { Session } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { createQueryClient } from '@/lib/query-client'
+
+const SESSION_EXPIRED_TOAST = 'session-expired'
 
 const LoginPage = lazy(() => import('@/features/auth/login-page').then(module => ({ default: module.LoginPage })))
 const Dashboard = lazy(() => import('@/features/dashboard').then(module => ({ default: module.Dashboard })))
@@ -57,16 +59,20 @@ function Root() {
     if (!session) return
     setUnauthorizedHandler(() => {
       signOut()
-      toast.error('登录已过期，请重新登录')
+      // Concurrent requests can all fail with 401; the fixed id shows one toast.
+      toast.error('登录已过期，请重新登录', { id: SESSION_EXPIRED_TOAST })
     })
     return () => setUnauthorizedHandler(undefined)
   }, [session, signOut])
 
   const logout = useCallback(async () => {
+    // Signing out anyway, so an already expired session is not worth reporting.
+    setUnauthorizedHandler(undefined)
     try {
       await api.delete('/session')
-    } catch {
-      // The session is discarded locally either way.
+    } catch (cause) {
+      // The session is discarded locally either way; the server expires it too.
+      if (!(cause instanceof ApiError && cause.status === 401)) console.warn('logout request failed', cause)
     }
     signOut()
     toast.success('已退出登录')

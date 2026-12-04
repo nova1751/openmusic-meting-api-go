@@ -3,6 +3,7 @@ package nativeadmin
 import (
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
@@ -12,9 +13,12 @@ func tokenDTO(t store.Token) adminapi.Token {
 	return adminapi.Token{ID: t.ID, Name: t.Name, CreatedAt: t.CreatedAt, CreatedBy: t.CreatedBy, LastUsedAt: t.LastUsedAt, UsageCount: t.UsageCount}
 }
 
+// maxTokenName bounds a token name in characters, as the UI counts them.
+const maxTokenName = 128
+
 func tokenName(raw string) (string, bool) {
 	name := strings.TrimSpace(raw)
-	return name, name != "" && len(name) <= 128
+	return name, name != "" && utf8.RuneCountInString(name) <= maxTokenName
 }
 
 func (a *Admin) listTokens(w http.ResponseWriter, r *http.Request, _ *session) {

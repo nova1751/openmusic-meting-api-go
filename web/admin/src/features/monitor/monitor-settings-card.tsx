@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { PlayIcon } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { FormField } from '@/components/form-field'
@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import type { Monitor, UpdateMonitorRequest } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { MonitorStatusLine } from './monitor-status'
@@ -42,6 +42,7 @@ function MonitorForm({ initial }: { initial: Monitor }) {
     defaultValues: toInput(initial),
   })
   const status = useQuery(queries.monitorStatus())
+  const queryClient = useQueryClient()
 
   const save = useApiMutation({
     mutationFn: (body: UpdateMonitorRequest) => api.patch<Monitor>('/monitor', body),
@@ -49,10 +50,16 @@ function MonitorForm({ initial }: { initial: Monitor }) {
     success: '监测设置已保存',
     onSuccess: result => form.reset(toInput(result)),
   })
+  // The server answers 202 and checks in the background; the status query
+  // then polls until it finishes, and useMonitorCompletion refreshes the lists.
   const check = useApiMutation({
     mutationFn: () => api.post('/monitor/check'),
-    invalidate: [keys.monitor, keys.accounts],
-    success: '账号检查已完成',
+    invalidate: [keys.monitorStatus],
+    success: '已开始检查账号',
+    onError: error => {
+      // 409: a check is already running, so show its progress.
+      if (error instanceof ApiError && error.status === 409) void queryClient.invalidateQueries({ queryKey: keys.monitorStatus })
+    },
   })
   const checking = check.isPending || status.data?.checking === true
 

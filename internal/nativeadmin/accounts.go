@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
@@ -90,12 +91,21 @@ func accountDTO(a store.Account) adminapi.Account {
 		Contributor: a.Contributor, CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt}
 }
 
+// maxNote bounds an account note in characters, as the UI counts them.
+const maxNote = 400
+
+func validNote(note string) bool { return utf8.RuneCountInString(note) <= maxNote }
+
 func (a *Admin) accountError(w http.ResponseWriter, r *http.Request, err error) bool {
-	if errors.Is(err, store.ErrNotEligible) {
+	switch {
+	case errors.Is(err, store.ErrNotEligible):
 		writeError(w, http.StatusBadRequest, "只有已启用且有效的账号可以设为漫游优先")
-		return true
+	case errors.Is(err, store.ErrDuplicateAccount):
+		writeError(w, http.StatusConflict, "这个 Cookie 属于另一个已保存的账号，请直接更新那个账号")
+	default:
+		return a.storeError(w, r, err, "账号不存在")
 	}
-	return a.storeError(w, r, err, "账号不存在")
+	return true
 }
 
 func (a *Admin) listAccounts(w http.ResponseWriter, r *http.Request, _ *session) {
@@ -112,7 +122,7 @@ func (a *Admin) listAccounts(w http.ResponseWriter, r *http.Request, _ *session)
 
 func (a *Admin) createAccount(w http.ResponseWriter, r *http.Request, s *session) {
 	var input adminapi.CreateAccountRequest
-	if decodeJSON(r, &input) != nil || len(input.Note) > 400 {
+	if decodeJSON(r, &input) != nil || !validNote(input.Note) {
 		writeError(w, http.StatusBadRequest, "账号数据无效")
 		return
 	}
@@ -160,7 +170,7 @@ func (a *Admin) validateAccount(w http.ResponseWriter, r *http.Request, _ *sessi
 
 func (a *Admin) updateAccount(w http.ResponseWriter, r *http.Request, _ *session) {
 	var input adminapi.UpdateAccountRequest
-	if decodeJSON(r, &input) != nil || input.Note != nil && len(*input.Note) > 400 {
+	if decodeJSON(r, &input) != nil || input.Note != nil && !validNote(*input.Note) {
 		writeError(w, http.StatusBadRequest, "账号数据无效")
 		return
 	}
@@ -244,8 +254,8 @@ func (a *Admin) refreshAccount(w http.ResponseWriter, r *http.Request, _ *sessio
 		return
 	}
 	// The exchange may already have revoked the old key, so keep the new
-	// cookie even if the follow-up check cannot reach the platform.
-	patch := store.AccountPatch{Cookie: &refreshed, IfCookie: &cookie}
+	// cookie even if the follow-up check cannot reach the platform or duplicates another account.
+	patch := store.AccountPatch{Cookie: &refreshed, IfCookie: &cookie, TolerateDuplicate: true}
 	if check, err := checkResult(a.checkAccount(r.Context(), current.Platform, refreshed)); err == nil {
 		patch.Check = check
 	}

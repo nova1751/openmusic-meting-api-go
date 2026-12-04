@@ -19,8 +19,9 @@ import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, segment } from '@/lib/api'
 import type { UpdateUserRequest, User } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
+import { newPassword } from '@/lib/validation'
 
-const schema = z.object({ password: z.string().min(8, '密码至少 8 位').max(1024, '密码过长') })
+const schema = z.object({ password: newPassword() })
 type Values = z.infer<typeof schema>
 
 interface ResetPasswordDialogProps {

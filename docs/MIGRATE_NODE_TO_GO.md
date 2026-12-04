@@ -15,7 +15,8 @@ Go 服务在首次启动时把 OpenMusic-Meting-API（Node.js）的数据目录�
 | `monitor_logs.json` | 监测记录 | |
 
 请求日志、Node.js 的日常备份和音频缓存不导入。无法识别的条目被跳过，原因写入启动日志，例如未知平台、空 Cookie
-或无法解析的 Webhook 模板。
+或无法解析的 Webhook 模板。同一平台用户有多个账号时只保留一个（管理员添加的优先于共享账号，其次有效的，再其次最近
+更新的），其余写入警告；被跳过账号的漫游优先设置转给保留的账号。
 
 旧 Cookie 的解密密钥按以下顺序查找：`METING_COOKIE_ENCRYPTION_KEY`、`METING_COOKIE_KEY_FILE`、旧目录中的
 `cookie-encryption.key`。前两者同时也是新数据库的密钥，导入后每次启动都要继续提供（使用 Docker Compose 时留在

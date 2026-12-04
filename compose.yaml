@@ -14,6 +14,7 @@ services:
       METING_NATIVE_ADMIN: ${METING_NATIVE_ADMIN:-true}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_CLIENT_IP_HEADER: ${ADMIN_CLIENT_IP_HEADER:-}
       METING_API_TOKEN: ${METING_API_TOKEN:-}
       # Only when the key lives in .env (e.g. carried over from Node.js). The
       # database stays sealed with it, so keep it set after an import.

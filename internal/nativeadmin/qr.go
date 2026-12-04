@@ -152,3 +152,12 @@ func (a *Admin) pollQR(w http.ResponseWriter, r *http.Request, s *session) {
 	}
 	writeJSON(w, http.StatusOK, response)
 }
+
+// cancelQR ends the session's scan-to-login flow, closing any browser or
+// upstream session it holds. It succeeds when nothing is pending.
+func (a *Admin) cancelQR(w http.ResponseWriter, _ *http.Request, s *session) {
+	s.mu.Lock()
+	s.clearQR()
+	s.mu.Unlock()
+	w.WriteHeader(http.StatusNoContent)
+}

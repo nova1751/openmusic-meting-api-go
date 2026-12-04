@@ -1,0 +1,241 @@
+package nativeadmin
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
+)
+
+func TestClientAddress(t *testing.T) {
+	for _, tc := range []struct{ header, forwarded, realIP, want string }{
+		{"X-Forwarded-For", "203.0.113.9, 198.51.100.7", "", "198.51.100.7"},
+		{"X-Real-Ip", "", "198.51.100.8", "198.51.100.8"},
+		// An untrusted header is ignored even when present.
+		{"X-Real-Ip", "198.51.100.66", "198.51.100.8", "198.51.100.8"},
+		{"X-Forwarded-For", "", "198.51.100.8", "127.0.0.1"},
+		{"", "198.51.100.7", "198.51.100.8", "127.0.0.1"},
+		{"X-Forwarded-For", "spoofed, not-an-ip", "", "127.0.0.1"},
+		{"X-Forwarded-For", "2001:db8:1:2:3:4:5:6", "", "2001:db8:1:2::/64"},
+		{"X-Forwarded-For", "::ffff:192.0.2.4", "", "192.0.2.4"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		if tc.forwarded != "" {
+			r.Header.Set("X-Forwarded-For", tc.forwarded)
+		}
+		if tc.realIP != "" {
+			r.Header.Set("X-Real-IP", tc.realIP)
+		}
+		if got := clientAddress(r, tc.header); got != tc.want {
+			t.Errorf("%+v: got %s", tc, got)
+		}
+	}
+}
+
+func TestLoginLockoutIsPerClient(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	admin.ClientIPHeader = "X-Forwarded-For"
+	wrong := adminapi.LoginRequest{Username: "admin", Password: "wrong-password"}
+	right := adminapi.LoginRequest{Username: "admin", Password: "local-fixture-password"}
+
+	attacker := &client{t: t, admin: admin, forwardedFor: "203.0.113.1"}
+	for range maxLoginFails {
+		expect(t, attacker.do(http.MethodPost, "/admin/api/session", wrong), http.StatusUnauthorized)
+	}
+	expect(t, attacker.do(http.MethodPost, "/admin/api/session", right), http.StatusUnauthorized)
+	// The administrator signs in from elsewhere while the attacker is locked out.
+	owner := &client{t: t, admin: admin, forwardedFor: "198.51.100.2"}
+	expect(t, owner.do(http.MethodPost, "/admin/api/session", right), http.StatusOK)
+
+	// Guessing many usernames locks the client itself.
+	scanner := &client{t: t, admin: admin, forwardedFor: "203.0.113.50"}
+	for i := range maxClientFails {
+		scanner.do(http.MethodPost, "/admin/api/session", adminapi.LoginRequest{Username: "user" + string(rune('a'+i)), Password: "wrong-password"})
+	}
+	expect(t, scanner.do(http.MethodPost, "/admin/api/session", right), http.StatusUnauthorized)
+
+	// Locks expire.
+	admin.logins.now = func() time.Time { return time.Now().Add(lockout + time.Minute) }
+	expect(t, attacker.do(http.MethodPost, "/admin/api/session", right), http.StatusOK)
+}
+
+func TestOriginComparisonIsCanonical(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	admin.origin, _ = canonicalOrigin("https://Music.Example:443")
+	send := func(originHeader string) int {
+		req := httptest.NewRequest(http.MethodPost, origin+"/admin/api/session",
+			strings.NewReader(`{"username":"admin","password":"local-fixture-password"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", originHeader)
+		w := httptest.NewRecorder()
+		admin.ServeHTTP(w, req)
+		return w.Code
+	}
+	for _, accepted := range []string{"https://music.example", "https://MUSIC.example:443"} {
+		if code := send(accepted); code != http.StatusOK {
+			t.Errorf("%s: HTTP %d", accepted, code)
+		}
+	}
+	for _, rejected := range []string{"https://music.example:8443", "http://music.example", "null", ""} {
+		if code := send(rejected); code != http.StatusForbidden {
+			t.Errorf("%s: HTTP %d, want 403", rejected, code)
+		}
+	}
+}
+
+func TestCancelQR(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodDelete, "/admin/api/qr", nil), http.StatusNoContent)
+	expect(t, root.do(http.MethodDelete, "/admin/api/qr", nil), http.StatusNoContent)
+	expect(t, root.do(http.MethodPost, "/admin/api/qr/poll", nil), http.StatusNotFound)
+	root.csrf = "forged"
+	expect(t, root.do(http.MethodDelete, "/admin/api/qr", nil), http.StatusForbidden)
+}
+
+func TestCheckNowRunsInTheBackground(t *testing.T) {
+	admin, db := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodPost, "/admin/api/monitor/check", nil), http.StatusServiceUnavailable)
+
+	release := make(chan struct{})
+	admin.Validators["kugou"] = func(ctx context.Context, _ string) (music.AccountProfile, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return music.AccountProfile{}, ctx.Err()
+		}
+		return music.AccountProfile{UserID: "u1", IsVIP: true, CanPlayVIP: true}, nil
+	}
+	if _, _, err := db.SaveAccount(context.Background(), store.NewAccount{Platform: "kugou", Cookie: "token=abc; userid=1"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { admin.RunMonitor(ctx); close(stopped) }()
+	waitFor(t, func() bool {
+		admin.monitor.mu.Lock()
+		defer admin.monitor.mu.Unlock()
+		return admin.monitor.runCtx != nil
+	})
+
+	expect(t, root.do(http.MethodPost, "/admin/api/monitor/check", nil), http.StatusAccepted)
+	if status := decode[adminapi.MonitorStatus](t, root.do(http.MethodGet, "/admin/api/monitor/status", nil)); !status.Checking {
+		t.Fatal("status does not report the started check")
+	}
+	expect(t, root.do(http.MethodPost, "/admin/api/monitor/check", nil), http.StatusConflict)
+	close(release)
+	waitFor(t, func() bool {
+		return !decode[adminapi.MonitorStatus](t, root.do(http.MethodGet, "/admin/api/monitor/status", nil)).Checking
+	})
+	events := decode[[]adminapi.MonitorEvent](t, root.do(http.MethodGet, "/admin/api/monitor/events", nil))
+	if len(events) == 0 || events[0].Type != "check_complete" {
+		t.Fatalf("events: %+v", events)
+	}
+	cancel()
+	<-stopped
+}
+
+func waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !done() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestLengthLimitsCountCharacters(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	note := strings.Repeat("备", maxNote)
+	created := root.do(http.MethodPost, "/admin/api/accounts", adminapi.CreateAccountRequest{Platform: "kugou", Cookie: "token=abc; userid=1", Note: note})
+	expect(t, created, http.StatusCreated)
+	long := note + "备"
+	path := "/admin/api/accounts/" + decode[adminapi.Account](t, created).ID
+	expect(t, root.do(http.MethodPatch, path, adminapi.UpdateAccountRequest{Note: &long}), http.StatusBadRequest)
+
+	expect(t, root.do(http.MethodPost, "/admin/api/tokens", adminapi.CreateTokenRequest{Name: strings.Repeat("令", maxTokenName)}), http.StatusCreated)
+	expect(t, root.do(http.MethodPost, "/admin/api/tokens", adminapi.CreateTokenRequest{Name: strings.Repeat("令", maxTokenName+1)}), http.StatusBadRequest)
+
+	name := strings.Repeat("用", maxUsername)
+	expect(t, root.do(http.MethodPost, "/admin/api/users", adminapi.CreateUserRequest{Username: name, Password: "guest-password", Role: adminapi.RoleUser}), http.StatusCreated)
+	login(t, admin, name, "guest-password", "")
+}
+
+func TestVerifyRejectsAnotherAccountsUser(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts", adminapi.CreateAccountRequest{Platform: "kugou", Cookie: "token=abc; userid=1"}), http.StatusCreated)
+	unchecked := decode[adminapi.Account](t, root.do(http.MethodPost, "/admin/api/accounts",
+		adminapi.CreateAccountRequest{Platform: "kugou", Cookie: "token=zzz; userid=2", SkipValidation: true}))
+	// The fixture validator reports the same upstream user for every cookie.
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts/"+unchecked.ID+"/verify", nil), http.StatusConflict)
+	dupCookie := "token=dup; userid=3"
+	expect(t, root.do(http.MethodPatch, "/admin/api/accounts/"+unchecked.ID, adminapi.UpdateAccountRequest{Cookie: &dupCookie}), http.StatusConflict)
+}
+
+func TestContributionsAndRevocation(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	call := func(path, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		admin.Contributions(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)), []byte(body))
+		return w
+	}
+	share := `{"platform":"kugou","cookie":"token=abc; userid=1","providerName":"fan","revokeToken":"revoke-token-value-123"}`
+	expect(t, call("/admin/contribute", share), http.StatusOK)
+	list := call("/admin/contributions", "")
+	if !strings.Contains(list.Body.String(), `"providerName":"fan"`) || strings.Contains(list.Body.String(), "abc") {
+		t.Fatalf("listing: %s", list.Body)
+	}
+	expect(t, call("/admin/contributions/revoke", `{"revokeToken":"revoke-token-value-123"}`), http.StatusOK)
+	expect(t, call("/admin/contributions/revoke", `{"revokeToken":"revoke-token-value-123"}`), http.StatusNotFound)
+
+	// A contribution for an account the operator manages is refused.
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts", adminapi.CreateAccountRequest{Platform: "kugou", Cookie: "token=def; userid=1"}), http.StatusCreated)
+	expect(t, call("/admin/contribute", share), http.StatusConflict)
+}
+
+func TestBackupsCopyOnlyAKeyInsideTheDataDirectory(t *testing.T) {
+	for _, inside := range []bool{true, false} {
+		dir := t.TempDir()
+		keyDir := dir
+		if !inside {
+			keyDir = t.TempDir()
+		}
+		keyFile := filepath.Join(keyDir, "cookie-encryption.key")
+		if err := os.WriteFile(keyFile, []byte("key\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := store.Open(context.Background(), filepath.Join(dir, "meting.db"), make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		admin, err := New(Options{Store: db, DataDir: dir, KeyFile: keyFile, Origin: origin, Netease: netease.New(http.DefaultClient, 0)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := admin.backup(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		_ = db.Close()
+		snapshots, _ := filepath.Glob(filepath.Join(dir, "backups", "*", "meting.db"))
+		keys, _ := filepath.Glob(filepath.Join(dir, "backups", "*", "cookie-encryption.key"))
+		if len(snapshots) != 1 || (len(keys) == 1) != inside {
+			t.Errorf("key inside data dir %v: snapshots %v, keys %v", inside, snapshots, keys)
+		}
+	}
+}

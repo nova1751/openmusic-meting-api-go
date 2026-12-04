@@ -10,6 +10,7 @@ import { lazy, Suspense, useState } from 'react'
 import { ModeToggle } from '@/components/mode-toggle'
 import { PanelSkeleton } from '@/components/panel-skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useMonitorCompletion } from '@/features/monitor/use-monitor-completion'
 import { UserMenu } from '@/features/user-menu'
 import type { Session } from '@/lib/api-types'
 
@@ -34,6 +35,12 @@ type TabValue = (typeof TABS)[number]['value']
 function initialTab(): TabValue {
   const hash = window.location.hash.slice(1)
   return TABS.find(tab => tab.value === hash)?.value ?? 'accounts'
+}
+
+/** Refreshes lists after any account check, on every tab. */
+function MonitorCompletionWatcher() {
+  useMonitorCompletion()
+  return null
 }
 
 interface DashboardProps {
@@ -65,6 +72,7 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-6">
+        {isAdmin && <MonitorCompletionWatcher />}
         {isAdmin ? (
           <Tabs value={tab} onValueChange={changeTab} className="gap-6">
             <div className="-mx-4 overflow-x-auto px-4">

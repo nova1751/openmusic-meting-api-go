@@ -40,6 +40,7 @@ export function QRLoginDialog({ compact = false }: QRLoginDialogProps) {
   const frame = useRef<HTMLIFrameElement>(null)
 
   // The sandboxed verification page reports completion with postMessage.
+  // resume is stable, so the listener only changes with the verification key.
   useEffect(() => {
     if (!verifyKey) return
     function onMessage(event: MessageEvent) {

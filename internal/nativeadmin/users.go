@@ -4,13 +4,19 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
+// maxUsername bounds a username in characters, as the UI counts them.
+const maxUsername = 128
+
 func validUsername(name string) bool {
-	return len(name) > 0 && len(name) <= 128 && name == strings.TrimSpace(name) && !strings.ContainsAny(name, "/\\\r\n\t\x00")
+	n := utf8.RuneCountInString(name)
+	return n > 0 && n <= maxUsername && utf8.ValidString(name) && name == strings.TrimSpace(name) &&
+		!strings.ContainsAny(name, "/\\\r\n\t\x00")
 }
 
 func validRole(role adminapi.Role) bool {

@@ -1,5 +1,4 @@
-import { RotateCwIcon } from 'lucide-react'
-import { useEffect, useRef, type PointerEvent } from 'react'
+import { RotateCwIcon, ShieldOffIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import {
@@ -10,26 +9,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api, imageUrl, segment } from '@/lib/api'
-import type { PointerEvent as RemotePointer, RetryPlayResponse } from '@/lib/api-types'
+import { api, ApiError, segment } from '@/lib/api'
+import type { RetryPlayResponse } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
-import { errorMessage } from '@/lib/utils'
-
-// The remote browser viewport the frame image is captured from.
-const FRAME_WIDTH = 400
-const FRAME_HEIGHT = 720
-const FRAME_REFRESH = 400
-const MOVE_THROTTLE = 50
-
-// A cancelled pointer releases the remote button like pointerup.
-const POINTER_TYPES: Record<string, 'down' | 'move' | 'up' | undefined> = {
-  pointerdown: 'down',
-  pointermove: 'move',
-  pointerup: 'up',
-  pointercancel: 'up',
-}
+import { FRAME_HEIGHT, FRAME_WIDTH } from './challenge-pointer'
+import { useChallengeFrame } from './use-challenge-frame'
+import { useChallengePointer } from './use-challenge-pointer'
 
 interface QQVerificationDialogProps {
   accountId: string
@@ -39,49 +27,18 @@ interface QQVerificationDialogProps {
 
 /** Streams the server-side QQ verification page and forwards pointer input. */
 export function QQVerificationDialog({ accountId, onClose, onResolved }: QQVerificationDialogProps) {
-  const image = useRef<HTMLImageElement>(null)
-  const dragging = useRef(false)
-  const lastMove = useRef(0)
-  // Pointer events are sent strictly in order so drags replay correctly.
-  const queue = useRef<Promise<unknown>>(Promise.resolve())
   const base = `/accounts/${segment(accountId)}/challenge`
-
-  useEffect(() => {
-    let timer: number
-    const refresh = () => {
-      if (image.current) image.current.src = imageUrl(`${base}/frame`)
-      timer = window.setTimeout(refresh, FRAME_REFRESH)
-    }
-    refresh()
-    return () => window.clearTimeout(timer)
-  }, [base])
-
-  function onPointer(event: PointerEvent<HTMLImageElement>) {
-    const type = POINTER_TYPES[event.type]
-    if (!type || (!dragging.current && type !== 'down')) return
-    if (type === 'move' && Date.now() - lastMove.current < MOVE_THROTTLE) return
-    lastMove.current = Date.now()
-    if (type === 'down') {
-      dragging.current = true
-      event.currentTarget.setPointerCapture(event.pointerId)
-    }
-    if (type === 'up') dragging.current = false
-    const bounds = event.currentTarget.getBoundingClientRect()
-    const body: RemotePointer = {
-      type,
-      x: (event.clientX - bounds.left) * FRAME_WIDTH / bounds.width,
-      y: (event.clientY - bounds.top) * FRAME_HEIGHT / bounds.height,
-    }
-    queue.current = queue.current
-      .then(() => api.post(`${base}/pointer`, body))
-      .catch(cause => toast.error(errorMessage(cause)))
-  }
+  const frame = useChallengeFrame(`${base}/frame`)
+  const onPointer = useChallengePointer(base, !frame.closed)
 
   async function close() {
     try {
       await api.delete(base)
-    } catch {
+    } catch (cause) {
       // Closing is best effort; the server also expires the browser.
+      if (!(cause instanceof ApiError && (cause.status === 401 || cause.status === 404))) {
+        console.warn('closing the QQ verification window failed', cause)
+      }
     }
     onClose()
   }
@@ -103,18 +60,38 @@ export function QQVerificationDialog({ accountId, onClose, onResolved }: QQVerif
           <DialogTitle>QQ 音乐账号验证</DialogTitle>
           <DialogDescription>在下方窗口完成 QQ 音乐的官方验证，然后重试播放。</DialogDescription>
         </DialogHeader>
-        <img
-          ref={image}
-          alt="QQ 音乐验证窗口"
-          width={FRAME_WIDTH}
-          height={FRAME_HEIGHT}
-          draggable={false}
-          onPointerDown={onPointer}
-          onPointerMove={onPointer}
-          onPointerUp={onPointer}
-          onPointerCancel={onPointer}
-          className="bg-muted mx-auto block h-auto max-h-[65dvh] w-auto max-w-full touch-none rounded-md border select-none"
-        />
+        {frame.closed ? (
+          <Empty className="border">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <ShieldOffIcon />
+              </EmptyMedia>
+              <EmptyTitle>验证窗口已关闭</EmptyTitle>
+              <EmptyDescription>窗口可能已过期。请重新连接；仍无法显示时，关闭后重新打开 QQ 验证。</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button variant="outline" size="sm" onClick={frame.reconnect}>
+                <RotateCwIcon />
+                重新连接
+              </Button>
+            </EmptyContent>
+          </Empty>
+        ) : (
+          <img
+            src={frame.src}
+            onLoad={frame.onLoad}
+            onError={frame.onError}
+            alt="QQ 音乐验证窗口"
+            width={FRAME_WIDTH}
+            height={FRAME_HEIGHT}
+            draggable={false}
+            onPointerDown={onPointer}
+            onPointerMove={onPointer}
+            onPointerUp={onPointer}
+            onPointerCancel={onPointer}
+            className="bg-muted mx-auto block h-auto max-h-[65dvh] w-auto max-w-full touch-none rounded-md border select-none"
+          />
+        )}
         <DialogFooter>
           <Button variant="outline" onClick={close}>关闭验证窗口</Button>
           <Button onClick={() => retry.mutate()} disabled={retry.isPending}>

@@ -20,11 +20,13 @@ import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, segment } from '@/lib/api'
 import type { Account, UpdateAccountRequest } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
+import { accountNote, cookieText } from '@/lib/validation'
 import { platformLabel } from '@/lib/types'
 
 const schema = z.object({
-  note: z.string().trim().max(400, '备注最多 400 个字符'),
-  cookie: z.string().trim(),
+  note: accountNote,
+  // Empty keeps the current credential.
+  cookie: z.string().trim().pipe(z.union([z.literal(''), cookieText])),
 })
 type Values = z.infer<typeof schema>
 

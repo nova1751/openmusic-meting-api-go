@@ -55,7 +55,12 @@ export function AccountsPanel() {
                 key={account.id}
                 account={account}
                 hasChallenge={pendingChallenges.has(account.id)}
-                onOpenQQ={() => openQQ.mutate(account.id)}
+                // The server runs one verification browser, so every button waits.
+                openQQ={{
+                  pending: openQQ.isPending,
+                  opening: openQQ.isPending && openQQ.variables === account.id,
+                  open: () => openQQ.mutate(account.id),
+                }}
               />
             ))}
           </ItemGroup>

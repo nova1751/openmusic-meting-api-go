@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
@@ -47,6 +49,25 @@ func decodeJSON(r *http.Request, value any) error {
 	return nil
 }
 
+// canonicalOrigin reduces an origin to scheme://host[:port] with a lowercase
+// host and without the scheme's default port, so equivalent spellings of the
+// configured origin compare equal.
+func canonicalOrigin(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+		return "", false
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
+		port = ""
+	}
+	if port != "" || strings.Contains(host, ":") {
+		host = net.JoinHostPort(host, port)
+		host = strings.TrimSuffix(host, ":")
+	}
+	return u.Scheme + "://" + host, true
+}
+
 type access int
 
 const (
@@ -65,7 +86,7 @@ func (a *Admin) handle(pattern string, level access, h handler) {
 		unsafe := r.Method != http.MethodGet && r.Method != http.MethodHead
 		if unsafe {
 			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
-			if r.Header.Get("Origin") != a.origin {
+			if origin, ok := canonicalOrigin(r.Header.Get("Origin")); !ok || origin != a.origin {
 				writeError(w, http.StatusForbidden, "请求来源不允许")
 				return
 			}

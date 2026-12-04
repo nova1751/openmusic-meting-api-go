@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -241,5 +242,30 @@ func TestCredentialSealing(t *testing.T) {
 	loaded, err := LoadOrCreateKeyFile(keyFile)
 	if err != nil || string(created) != string(loaded) {
 		t.Fatal("key file not reused")
+	}
+}
+
+func TestPlaybackSkipsUndecryptableAccounts(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	s.SetLogger(slog.New(slog.DiscardHandler))
+	good, _, err := s.SaveAccount(ctx, NewAccount{Platform: "netease", Cookie: "MUSIC_U=good", Profile: &Profile{UserID: "1", Membership: music.VIP}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad, _, err := s.SaveAccount(ctx, NewAccount{Platform: "tencent", Cookie: "uin=2", Profile: &Profile{UserID: "2", Membership: music.VIP}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A credential sealed for another account fails authentication.
+	if _, err := s.db.ExecContext(ctx, "UPDATE accounts SET credential = (SELECT credential FROM accounts WHERE id = ?) WHERE id = ?", good.ID, bad.ID); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := s.PlaybackAccounts(ctx)
+	if err != nil {
+		t.Fatalf("one unreadable row failed the whole set: %v", err)
+	}
+	if len(accounts["netease"]) != 1 || len(accounts["tencent"]) != 0 {
+		t.Fatalf("accounts %+v", accounts)
 	}
 }

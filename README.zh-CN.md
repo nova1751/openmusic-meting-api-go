@@ -118,6 +118,7 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | `METING_COOKIE_KEY_FILE` | `<数据目录>/cookie-encryption.key`，首次启动时生成 | 凭据加密密钥文件，内容为 32 字节的 hex 或 base64 |
 | `METING_COOKIE_ENCRYPTION_KEY` | 未设置 | 通过环境变量提供同一密钥；优先于密钥文件，不进入备份。密钥与创建数据库时的不一致时，服务拒绝启动。 |
 | `METING_NATIVE_ADMIN` | `false` | 启用管理后台。需要 `METING_DATA_DIR`、HTTPS `PUBLIC_BASE_URL` 和回环 `LISTEN_ADDR`。 |
+| `ADMIN_CLIENT_IP_HEADER` | 未设置 | 反向代理传递客户端地址的请求头（`X-Forwarded-For` 或 `X-Real-IP`），用于登录失败锁定，见下文管理后台说明 |
 | `ADMIN_USERNAME`、`ADMIN_PASSWORD` | `admin`、未设置 | 数据库中没有用户时创建第一个管理员，密码至少 8 个字符 |
 | `NETEASE_ACCOUNTS_FILE` | 未设置 | 账号文件模式的网易云账号 |
 | `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台的账号文件 |
@@ -140,18 +141,23 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | --- | --- |
 | `meting.db` | SQLite 数据库（WAL 模式）。音源凭据用 AES-256-GCM 加密，API Token 只保存 SHA-256 摘要，密码使用 Argon2id。 |
 | `cookie-encryption.key` | 凭据密钥；未另行配置时以 `0600` 权限生成 |
-| `backups/<时间>/` | 数据库的一致性快照及密钥文件副本，保留最近 7 份 |
+| `backups/<时间>/` | 数据库的一致性快照；密钥文件位于数据目录内时附带其副本。保留最近 7 份 |
+| `meting.db.v<N>-<时间>.bak` | 从第 N 版表结构升级前的快照，用于回退到上一个版本。确认升级无误后可删除 |
 | `qishui-audio-cache/` | 有容量上限的汽水解密音频缓存 |
 
-同一数据目录同一时间只能由一个进程使用。后台设置中开启备份后，服务在启动时、账号/Token/用户变更后以及本地每天零点后创建快照。密钥通过 `METING_COOKIE_ENCRYPTION_KEY` 提供时，需要单独备份环境配置。
+同一数据目录同一时间只能由一个进程使用。后台设置中开启备份后，服务在启动时、账号/Token/用户变更后以及本地每天零点后创建快照。密钥通过 `METING_COOKIE_ENCRYPTION_KEY` 提供，或 `METING_COOKIE_KEY_FILE` 位于数据目录之外时，需要单独备份密钥；备份不会把它复制到别处。
 
-管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。QQ 续期需要已保存的设备档案和续期凭据。Chromium 和汽水 SDK 资源的说明见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
+管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。登录失败只会对猜错的客户端锁定该用户名，猜测大量用户名的客户端本身也会被锁定。请把 `ADMIN_CLIENT_IP_HEADER` 设为代理写入客户端地址的那一个请求头：nginx 配置 `proxy_set_header X-Real-IP $remote_addr` 时用 `X-Real-IP`；Caddy 或 nginx 使用 `$proxy_add_x_forwarded_for` 时用 `X-Forwarded-For`（取最右侧一项）。只信任这一个请求头，因为代理会原样转发客户端自带的其他请求头。未设置时所有访客共用代理的地址，锁定会作用于所有人。QQ 续期需要已保存的设备档案和续期凭据。Chromium 和汽水 SDK 资源的说明见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
 
 网站网关仅允许配置中的歌单、专辑和相应媒体 ID，并校验来源密钥及 Origin。仍需在边缘代理实施限流；Origin 可被非浏览器客户端伪造，公开播放链接也可能被复制。
 
+## 从 v0.3.x 升级
+
+Node.js 兼容模式已移除。设置了 `LEGACY_URL`、`LEGACY_BRIDGE_KEY`、`METING_NODE_DATA_DIR`、`METING_NODE_TOKEN_NAME` 或 `ADMIN_PATH` 时，服务拒绝启动并提示替代方式。`compose.yaml` 不再传入这些变量，所以使用 Docker Compose 时这项检查看不到它们：请自行从 `.env` 中删除，在后台设置中修改后台路径，并按下文导入 Node.js 数据。
+
 ## 从 Node.js 迁移
 
-将 `METING_IMPORT_NODE_DIR` 指向 OpenMusic-Meting-API 数据目录的副本。数据库为空时首次启动会导入管理员（含双重验证）、音源账号、API Token、设置和监测记录，并在日志中输出汇总和被跳过的条目。之后启动时数据库已有数据，导入自动跳过，因此该变量可以一直保留。原密码继续可用，下次登录时改用 Argon2id 重新哈希；原 API Token 继续有效。
+将 `METING_IMPORT_NODE_DIR` 指向 OpenMusic-Meting-API 数据目录的副本。数据库为空时首次启动会导入管理员（含双重验证）、音源账号、API Token、设置和监测记录，并在日志中输出汇总和被跳过的条目。同一平台用户只保留一个账号：Node.js 数据中有多个时，管理员添加的优先于共享账号，其次保留有效的，再其次保留最近更新的。之后启动时数据库已有数据，导入自动跳过，因此该变量可以一直保留。原密码继续可用，下次登录时改用 Argon2id 重新哈希；原 API Token 继续有效。
 
 导入只读取 Node.js 目录，Go 服务也不会回写。切换后的改动只存在于 SQLite 中，回滚到 Node.js 只能回到导入前的数据。备份、验收、切换和回滚步骤见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
 

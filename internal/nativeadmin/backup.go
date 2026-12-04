@@ -51,7 +51,7 @@ func (a *Admin) RunBackups(ctx context.Context) {
 }
 
 // backup writes backups/<time>/meting.db, plus a copy of the credential key
-// when it lives in a file, and keeps the newest seven.
+// when it lives in the data directory, and keeps the newest seven.
 func (a *Admin) backup(ctx context.Context) error {
 	root := filepath.Join(a.DataDir, "backups")
 	if err := os.MkdirAll(root, 0o700); err != nil {
@@ -65,8 +65,8 @@ func (a *Admin) backup(ctx context.Context) error {
 	if err := a.Store.Backup(ctx, filepath.Join(stage, "meting.db")); err != nil {
 		return fmt.Errorf("snapshot database: %w", err)
 	}
-	if a.KeyFile != "" {
-		if err := copyFile(a.KeyFile, filepath.Join(stage, filepath.Base(a.KeyFile))); err != nil {
+	if a.backupKey != "" {
+		if err := copyFile(a.backupKey, filepath.Join(stage, filepath.Base(a.backupKey))); err != nil {
 			return fmt.Errorf("copy credential key: %w", err)
 		}
 	}

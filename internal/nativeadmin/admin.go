@@ -8,8 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
@@ -23,7 +23,9 @@ type Options struct {
 	Store *store.Store
 	// DataDir holds the backups directory.
 	DataDir string
-	// KeyFile is copied next to each backup; empty when the key comes from the environment.
+	// KeyFile is the credential key file; empty when the key comes from the
+	// environment. Backups include it only when it lives inside DataDir, so a
+	// key kept elsewhere on purpose is never copied next to the database.
 	KeyFile string
 	// Origin is the HTTPS origin the browser uses; state-changing requests must match it.
 	Origin string
@@ -38,17 +40,24 @@ type Options struct {
 
 	// OpenMusicAuthFromEnv is true when OPENMUSIC_AUTH_ENABLED overrides the stored setting.
 	OpenMusicAuthFromEnv bool
+	// ClientIPHeader is the header in which the reverse proxy passes the
+	// client address (X-Forwarded-For uses its rightmost entry). Only this one
+	// header is trusted; when empty, every visitor shares the proxy's address.
+	ClientIPHeader string
 }
 
 type Admin struct {
 	Options
-	origin   string
-	mux      *http.ServeMux
-	sessions *sessionStore
-	// loginMu serialises password hashing so concurrent logins cannot exhaust memory.
-	loginMu sync.Mutex
-	backups chan struct{}
-	monitor monitorState
+	origin string
+	// backupKey is KeyFile when backups may copy it.
+	backupKey string
+	mux       *http.ServeMux
+	sessions  *sessionStore
+	logins    *loginLimiter
+	// passwordSlots bounds concurrent password hashing so a login flood cannot exhaust memory.
+	passwordSlots chan struct{}
+	backups       chan struct{}
+	monitor       monitorState
 }
 
 func New(opts Options) (*Admin, error) {
@@ -63,10 +72,31 @@ func New(opts Options) (*Admin, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	a := &Admin{Options: opts, origin: u.Scheme + "://" + u.Host, mux: http.NewServeMux(),
-		sessions: newSessionStore(), backups: make(chan struct{}, 1)}
+	origin, _ := canonicalOrigin(opts.Origin)
+	a := &Admin{Options: opts, origin: origin, mux: http.NewServeMux(),
+		sessions: newSessionStore(), logins: newLoginLimiter(), passwordSlots: make(chan struct{}, passwordChecks),
+		backups: make(chan struct{}, 1)}
+	if opts.KeyFile != "" {
+		if insideDir(opts.DataDir, opts.KeyFile) {
+			a.backupKey = opts.KeyFile
+		} else {
+			opts.Logger.Info("credential key file is outside the data directory and not included in backups; back it up separately",
+				"key_file", opts.KeyFile)
+		}
+	}
 	a.routes()
 	return a, nil
+}
+
+// insideDir reports whether path lies within dir.
+func insideDir(dir, path string) bool {
+	absDir, errDir := filepath.Abs(dir)
+	absPath, errPath := filepath.Abs(path)
+	if errDir != nil || errPath != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absDir, absPath)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // Initialize creates the first administrator when the database has no users.
@@ -124,6 +154,7 @@ func (a *Admin) routes() {
 	a.handle("POST /admin/api/qr", adminOnly, a.createQR)
 	a.handle("GET /admin/api/qr/image", adminOnly, a.qrImage)
 	a.handle("POST /admin/api/qr/poll", adminOnly, a.pollQR)
+	a.handle("DELETE /admin/api/qr", adminOnly, a.cancelQR)
 
 	a.handle("GET /admin/api/tokens", adminOnly, a.listTokens)
 	a.handle("POST /admin/api/tokens", adminOnly, a.createToken)

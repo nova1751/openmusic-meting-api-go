@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strconv"
@@ -44,6 +45,9 @@ type Config struct {
 	NativeAdmin    bool
 	AdminUsername  string
 	AdminPassword  string
+	// AdminClientIPHeader names the header the reverse proxy sets to the
+	// client address; empty means every visitor shares the proxy's address.
+	AdminClientIPHeader string
 }
 
 // removed lists variables of the Node.js compatibility mode, which no longer exists.
@@ -76,6 +80,12 @@ func Load() (Config, error) {
 		LoudnessURL:        strings.TrimSpace(os.Getenv("LOUDNESS_SERVICE_URL")),
 		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
 		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
+	}
+	if value := strings.TrimSpace(os.Getenv("ADMIN_CLIENT_IP_HEADER")); value != "" {
+		if !validHeaderName(value) {
+			return cfg, errors.New("ADMIN_CLIENT_IP_HEADER must be a header name such as X-Forwarded-For or X-Real-IP")
+		}
+		cfg.AdminClientIPHeader = http.CanonicalHeaderKey(value)
 	}
 	if cfg.Addr == "" {
 		port := os.Getenv("PORT")
@@ -143,13 +153,32 @@ func parseURL(variable string) (*url.URL, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	u, err := url.Parse(raw)
+	u, err := ParseBaseURL(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s", variable)
+	}
+	return u, nil
+}
+
+// ParseBaseURL parses an absolute HTTP(S) base URL into the form browsers
+// send as Origin: a lowercase host without the scheme's default port and no
+// trailing slash, so equivalent spellings compare equal.
+func ParseBaseURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("invalid %s", variable)
+		return nil, errors.New("not an absolute HTTP(S) URL without credentials, query or fragment")
 	}
 	u.Path = strings.TrimRight(u.Path, "/")
 	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if u.Scheme == "https" && port == "443" || u.Scheme == "http" && port == "80" {
+		port = ""
+	}
+	if port != "" || strings.Contains(host, ":") {
+		host = strings.TrimSuffix(net.JoinHostPort(host, port), ":")
+	}
+	u.Host = host
 	return u, nil
 }
 
@@ -196,4 +225,13 @@ func accounts(path, name string) ([]music.Account, error) {
 		result[i].Cookie = cookie
 	}
 	return result, nil
+}
+
+func validHeaderName(name string) bool {
+	for _, c := range name {
+		if !(c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') {
+			return false
+		}
+	}
+	return name != "" && len(name) <= 64
 }
