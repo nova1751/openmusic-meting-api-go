@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -124,5 +126,42 @@ func TestQishuiRoomFMExcludesPreviouslyPlayedTracks(t *testing.T) {
 	got := request(t, New(cfg), http.MethodPost, "/admin/fm", `{"platform":"qishui","mode":"explore","cookie":"sessionid=fixture","excludeIds":[123]}`, true)
 	if got.Code != 200 || calls != 2 || !strings.Contains(got.Body.String(), `"id":"456"`) || strings.Contains(got.Body.String(), `"id":"123"`) {
 		t.Fatalf("unexpected filtered response: %d, %d calls, %s", got.Code, calls, got.Body)
+	}
+}
+
+func TestLargeJSONResponseUsesGzipWhenAccepted(t *testing.T) {
+	items := make([]music.Item, 25)
+	for i := range items {
+		items[i] = music.Item{
+			Title:  "Track Title Example That Compresses Well",
+			Author: "Artist Name",
+			URL:    json.RawMessage(`"1001"`),
+			Pic:    json.RawMessage(`"https://p.example/cover"`),
+			Lyric:  json.RawMessage(`"1001"`),
+		}
+	}
+	app := New(options(func(_ context.Context, _ music.Request) (music.Result, error) {
+		return music.Result{Items: items}, nil
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api?type=search&id=test", nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("expected gzipped JSON response, got code=%d headers=%v", w.Code, w.Header())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(decoded, &got); err != nil || len(got) != 25 {
+		t.Fatalf("decoded items: len=%d err=%v", len(got), err)
 	}
 }

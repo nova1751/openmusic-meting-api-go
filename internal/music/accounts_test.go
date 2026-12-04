@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
@@ -89,5 +90,33 @@ func TestTencentPicksExactQualityAcrossAccountsBeforeDowngrading(t *testing.T) {
 		if err != nil || got.Link.URL != link || !reflect.DeepEqual(attempts, want) {
 			t.Fatalf("exact=%v link=%+v attempts=%v err=%v", exact, got.Link, attempts, err)
 		}
+	}
+}
+
+func TestVersionedLoaderSkipsReloadWhenVersionUnchanged(t *testing.T) {
+	var version atomic.Uint64
+	var loads atomic.Int32
+	version.Store(1)
+	pool := NewAccountPool(nil)
+	pool.SetVersionedLoader(version.Load, func() ([]Account, error) {
+		n := loads.Add(1)
+		return []Account{{Cookie: "c" + string(rune('0'+n)), Membership: SVIP}}, nil
+	})
+	p := providerFunc(func(req Request) (Result, error) {
+		return Result{Link: Link{URL: "https://example.com/" + req.Cookie}}, nil
+	})
+	for range 5 {
+		got, err := pool.Lookup(t.Context(), Request{Type: "url"}, p)
+		if err != nil || got.Link.URL != "https://example.com/c1" {
+			t.Fatalf("got %+v %v", got, err)
+		}
+	}
+	if loads.Load() != 1 {
+		t.Fatalf("expected 1 loader call on unchanged version, got %d", loads.Load())
+	}
+	version.Add(1)
+	got, err := pool.Lookup(t.Context(), Request{Type: "url"}, p)
+	if err != nil || got.Link.URL != "https://example.com/c2" || loads.Load() != 2 {
+		t.Fatalf("got %+v %v loads=%d", got, err, loads.Load())
 	}
 }

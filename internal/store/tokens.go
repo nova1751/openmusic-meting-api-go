@@ -70,6 +70,9 @@ func (s *Store) CreateToken(ctx context.Context, name, createdBy string) (Token,
 	t := Token{ID: id, Name: name, CreatedBy: createdBy, CreatedAt: s.millis()}
 	_, err := s.db.ExecContext(ctx, "INSERT INTO api_tokens (id, name, token_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
 		t.ID, t.Name, HashToken(secret), t.CreatedBy, t.CreatedAt)
+	if err == nil {
+		s.tokensVersion.Add(1)
+	}
 	return t, secret, err
 }
 
@@ -85,17 +88,69 @@ func (s *Store) DeleteToken(ctx context.Context, id string) error {
 	if n, _ := result.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.tokensVersion.Add(1)
 	return nil
+}
+
+// tokenCache keeps SHA-256 token hashes in memory until tokens change.
+type tokenCache struct {
+	mu      sync.RWMutex
+	version uint64
+	loaded  bool
+	byHash  map[[sha256.Size]byte]string
 }
 
 // TokenID returns the id of the stored token, or ErrNotFound.
 func (s *Store) TokenID(ctx context.Context, token string) (string, error) {
-	var id string
-	err := s.db.QueryRowContext(ctx, "SELECT id FROM api_tokens WHERE token_hash = ?", HashToken(token)).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
+	digest := sha256.Sum256([]byte(token))
+
+	s.tokens.mu.RLock()
+	version := s.tokensVersion.Load()
+	if s.tokens.loaded && s.tokens.version == version {
+		id, ok := s.tokens.byHash[digest]
+		s.tokens.mu.RUnlock()
+		if !ok {
+			return "", ErrNotFound
+		}
+		return id, nil
+	}
+	s.tokens.mu.RUnlock()
+
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	version = s.tokensVersion.Load()
+	if s.tokens.loaded && s.tokens.version == version {
+		id, ok := s.tokens.byHash[digest]
+		if !ok {
+			return "", ErrNotFound
+		}
+		return id, nil
+	}
+	rows, err := s.db.QueryContext(ctx, "SELECT id, token_hash FROM api_tokens")
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	byHash := make(map[[sha256.Size]byte]string)
+	for rows.Next() {
+		var id string
+		var hash []byte
+		if err := rows.Scan(&id, &hash); err != nil {
+			return "", err
+		}
+		if len(hash) == sha256.Size {
+			byHash[[sha256.Size]byte(hash)] = id
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	s.tokens.byHash, s.tokens.version, s.tokens.loaded = byHash, version, true
+	id, ok := byHash[digest]
+	if !ok {
 		return "", ErrNotFound
 	}
-	return id, err
+	return id, nil
 }
 
 func (s *Store) HasTokens(ctx context.Context) (bool, error) {

@@ -53,8 +53,10 @@ type Store struct {
 	// accountsVersion changes after every committed account write so callers
 	// can cache decrypted credentials.
 	accountsVersion atomic.Uint64
+	tokensVersion   atomic.Uint64
 	usage           tokenUsage
 	playback        playbackCache
+	tokens          tokenCache
 	log             atomic.Pointer[slog.Logger]
 }
 

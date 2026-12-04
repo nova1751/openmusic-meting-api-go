@@ -20,7 +20,10 @@ var (
 
 // manualCheckTimeout bounds a check started from the admin; each account
 // check has its own shorter timeout.
-const manualCheckTimeout = 15 * time.Minute
+const (
+	manualCheckTimeout = 15 * time.Minute
+	monitorConcurrency = 4
+)
 
 // monitorState is in-memory progress of the periodic account check.
 type monitorState struct {
@@ -123,27 +126,62 @@ func (a *Admin) check(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	checked, failures := 0, 0
+	active := make([]store.Account, 0, len(accounts))
 	for _, account := range accounts {
+		if account.Active {
+			active = append(active, account)
+		}
+	}
+	type checkOutcome struct {
+		event string
+		err   error
+	}
+	outcomes := make([]checkOutcome, len(active))
+	if len(active) > 0 {
+		sem := make(chan struct{}, min(monitorConcurrency, len(active)))
+		var wg sync.WaitGroup
+		for i, account := range active {
+			if err := ctx.Err(); err != nil {
+				wg.Wait()
+				return err
+			}
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				wg.Wait()
+				return ctx.Err()
+			}
+			wg.Add(1)
+			go func(idx int, acc store.Account) {
+				defer wg.Done()
+				defer func() { <-sem }()
+				if ctx.Err() != nil {
+					outcomes[idx] = checkOutcome{err: ctx.Err()}
+					return
+				}
+				event, checkErr := a.checkStored(ctx, acc)
+				outcomes[idx] = checkOutcome{event: event, err: checkErr}
+			}(i, account)
+		}
+		wg.Wait()
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !account.Active {
-			continue
-		}
-		checked++
-		event, err := a.checkStored(ctx, account)
-		if err != nil {
+	}
+	checked, failures := len(active), 0
+	for i, outcome := range outcomes {
+		if outcome.err != nil {
 			failures++
 			continue
 		}
-		if event == "" {
+		if outcome.event == "" {
 			continue
 		}
-		a.recordEvent(ctx, store.MonitorEvent{Type: event, AccountID: account.ID, Platform: account.Platform, Note: account.Note})
+		account := active[i]
+		a.recordEvent(ctx, store.MonitorEvent{Type: outcome.event, AccountID: account.ID, Platform: account.Platform, Note: account.Note})
 		if settings := a.Store.Settings(); settings.WebhookEnabled && settings.WebhookURL != "" {
 			err := sendWebhook(ctx, webhookFrom(settings), notification{Title: "音源账号检查",
-				Message: "平台 " + account.Platform + "，状态 " + event, Event: event, Priority: 4})
+				Message: "平台 " + account.Platform + "，状态 " + outcome.event, Event: outcome.event, Priority: 4})
 			success := err == nil
 			a.recordEvent(ctx, store.MonitorEvent{Type: "webhook_sent", Success: &success})
 		}

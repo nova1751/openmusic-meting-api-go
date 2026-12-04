@@ -56,6 +56,9 @@ func (a *Admin) RunBackups(ctx context.Context) {
 // backup writes backups/<time>/meting.db, plus a copy of the credential key
 // when it lives in the data directory, and keeps the newest seven.
 func (a *Admin) backup(ctx context.Context) error {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+
 	root := filepath.Join(a.DataDir, "backups")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
@@ -73,7 +76,16 @@ func (a *Admin) backup(ctx context.Context) error {
 			return fmt.Errorf("copy credential key: %w", err)
 		}
 	}
-	if err := os.Rename(stage, filepath.Join(root, time.Now().Format(backupLayout))); err != nil {
+	ts := time.Now()
+	dest := filepath.Join(root, ts.Format(backupLayout))
+	for {
+		if _, err := os.Stat(dest); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		ts = ts.Add(time.Millisecond)
+		dest = filepath.Join(root, ts.Format(backupLayout))
+	}
+	if err := os.Rename(stage, dest); err != nil {
 		return err
 	}
 	return pruneBackups(root)
@@ -138,7 +150,7 @@ func pruneBackups(root string) error {
 	}
 	var names []string
 	for _, entry := range entries {
-		if _, err := time.Parse(backupLayout, entry.Name()); entry.IsDir() && err == nil {
+		if _, err := time.ParseInLocation(backupLayout, entry.Name(), time.Local); entry.IsDir() && err == nil {
 			names = append(names, entry.Name())
 		}
 	}

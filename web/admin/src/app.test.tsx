@@ -58,4 +58,41 @@ describe('App', () => {
     expect(await screen.findByText('已退出登录')).toBeInTheDocument()
     expect(screen.queryByText('登录已过期，请重新登录')).not.toBeInTheDocument()
   })
+
+  it('syncs sidebar navigation with browser hash history and document title', async () => {
+    window.location.hash = ''
+    stubFetch({
+      'GET /admin/api/session': () => json(200, SESSION),
+      'GET /admin/api/accounts': () => json(200, []),
+      'GET /admin/api/accounts/challenges': () => json(200, []),
+      'GET /admin/api/monitor/status': () => json(200, { checking: false, lastCheckAt: null, checkCount: 0, errorCount: 0 }),
+      'GET /admin/api/monitor': () => json(200, { enabled: false, interval: 60 }),
+      'GET /admin/api/monitor/events': () => json(200, []),
+      'GET /admin/api/tokens': () => json(200, []),
+      'GET /admin/api/users': () => json(200, []),
+      'GET /admin/api/profile/2fa': () => json(200, { enabled: false }),
+      'GET /admin/api/settings': () =>
+        json(200, {
+          adminPath: 'admin',
+          openmusicAuth: true,
+          backupEnabled: true,
+          qishuiSignerUrl: '',
+          loudnessServiceUrl: '',
+          envOverrides: [],
+        }),
+      'GET /admin/api/backups': () => json(200, { count: 0, maxKept: 7, latestAt: null, keyInDir: false }),
+    })
+    render(<App />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByRole('button', { name: 'API Token' }))
+    expect(await screen.findByRole('heading', { name: 'API Token' })).toBeInTheDocument()
+    expect(window.location.hash).toBe('#tokens')
+    expect(document.title).toBe('API Token · 音乐账号管理')
+
+    window.location.hash = '#settings'
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    expect(await screen.findByRole('heading', { name: '系统设置' })).toBeInTheDocument()
+    expect(document.title).toBe('系统设置 · 音乐账号管理')
+  })
 })

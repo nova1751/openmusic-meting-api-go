@@ -3,9 +3,10 @@ import { ShieldOffIcon } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { OtpField } from '@/components/otp-field'
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Field, FieldDescription, FieldGroup } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
@@ -29,10 +30,10 @@ export function TwoFactorDisableForm() {
       <FieldGroup>
         <FieldDescription>关闭后，登录只需要密码。</FieldDescription>
         <FormField control={form.control} name="password" label="管理密码">
-          {field => <Input {...field} type="password" autoComplete="current-password" />}
+          {field => <PasswordInput {...field} autoComplete="current-password" />}
         </FormField>
         <FormField control={form.control} name="code" label="验证码">
-          {field => <Input {...field} inputMode="numeric" autoComplete="one-time-code" maxLength={6} />}
+          {field => <OtpField {...field} />}
         </FormField>
         <Field orientation="horizontal">
           <Button type="submit" variant="destructive" disabled={disable.isPending}>

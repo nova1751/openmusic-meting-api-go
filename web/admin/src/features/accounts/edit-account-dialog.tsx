@@ -3,6 +3,7 @@ import { useId } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { GuideCollapsible } from '@/components/guide-collapsible'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import {
@@ -71,15 +72,14 @@ export function EditAccountDialog({ account, onClose }: EditAccountDialogProps) 
             <FormField control={form.control} name="cookie" label="新 Cookie" description="留空则保留当前凭据；填写后服务器会先验证">
               {field => <PasswordInput {...field} autoComplete="off" />}
             </FormField>
-            <details className="bg-muted/50 rounded-md border px-3 py-2 text-xs">
-              <summary className="cursor-pointer font-medium select-none">{guide.title}</summary>
-              <ol className="text-muted-foreground mt-2 list-decimal space-y-1 pl-4">
+            <GuideCollapsible title={guide.title}>
+              <ol className="text-muted-foreground list-decimal space-y-1 pl-4">
                 {guide.steps.map(step => (
                   <li key={step}>{step}</li>
                 ))}
               </ol>
               {guide.note && <p className="text-muted-foreground mt-2">{guide.note}</p>}
-            </details>
+            </GuideCollapsible>
           </FieldGroup>
         </form>
         <DialogFooter>

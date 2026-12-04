@@ -2,6 +2,8 @@ package nativeadmin
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -91,5 +93,61 @@ func TestServeAsset(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Errorf("%s: status %d, want 404", path, w.Code)
 		}
+	}
+}
+
+func TestServeAssetGzipAndHeadSupport(t *testing.T) {
+	largeJS := strings.Repeat("console.log('openmusic-meting');", 40)
+	previous := uiFiles
+	uiFiles = fstest.MapFS{
+		"index.html":          {Data: []byte(`<!doctype html><script nonce="` + noncePlaceholder + `"></script>`)},
+		"assets/app-123.js":   {Data: []byte(largeJS)},
+		"assets/logo-123.png": {Data: bytes.Repeat([]byte{0x89, 'P', 'N', 'G'}, 128)},
+	}
+	t.Cleanup(func() { uiFiles = previous })
+
+	// Gzip requested -> compressed JS with Vary: Accept-Encoding.
+	req := httptest.NewRequest(http.MethodGet, assetsRoot+"app-123.js", nil)
+	req.Header.Set("Accept-Encoding", "deflate, gzip;q=0.8")
+	w := httptest.NewRecorder()
+	serveAsset(w, req)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("gzip headers: %d %v", w.Code, w.Header())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != largeJS {
+		t.Fatalf("gunzipped mismatch: %v", err)
+	}
+
+	// gzip;q=0 -> uncompressed JS, still advertises Vary.
+	rejected := httptest.NewRequest(http.MethodGet, assetsRoot+"app-123.js", nil)
+	rejected.Header.Set("Accept-Encoding", "gzip;q=0")
+	wNoGz := httptest.NewRecorder()
+	serveAsset(wNoGz, rejected)
+	if wNoGz.Header().Get("Content-Encoding") != "" || wNoGz.Body.String() != largeJS {
+		t.Fatalf("q=0 response unexpected: enc=%q len=%d", wNoGz.Header().Get("Content-Encoding"), wNoGz.Body.Len())
+	}
+
+	// Binary PNG is not compressed even when gzip is accepted.
+	pngReq := httptest.NewRequest(http.MethodGet, assetsRoot+"logo-123.png", nil)
+	pngReq.Header.Set("Accept-Encoding", "gzip")
+	wPng := httptest.NewRecorder()
+	serveAsset(wPng, pngReq)
+	if wPng.Header().Get("Content-Encoding") != "" || wPng.Header().Get("Vary") != "" {
+		t.Fatalf("png should not be compressed: %v", wPng.Header())
+	}
+
+	// HEAD /admin returns CSP headers + empty body.
+	headReq := httptest.NewRequest(http.MethodHead, "/", nil)
+	wHead := httptest.NewRecorder()
+	servePageRequest(wHead, headReq)
+	if wHead.Code != http.StatusOK || wHead.Body.Len() != 0 || wHead.Header().Get("Content-Security-Policy") == "" ||
+		wHead.Header().Get("Content-Length") == "0" || wHead.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("HEAD page: %d body=%d headers=%v", wHead.Code, wHead.Body.Len(), wHead.Header())
 	}
 }

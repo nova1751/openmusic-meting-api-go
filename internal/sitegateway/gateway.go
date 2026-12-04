@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 type Collection struct {
@@ -302,8 +304,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "Music provider unavailable", http.StatusBadGateway)
 					return
 				}
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				_ = json.NewEncoder(w).Encode(data.items)
+				providerhttp.WriteJSON(w, r, http.StatusOK, data.items, 1024)
 				return
 			}
 		}

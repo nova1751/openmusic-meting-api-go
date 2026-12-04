@@ -72,7 +72,7 @@ func (s *session) clearQR() {
 }
 
 type sessionStore struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	byKey map[[32]byte]*session
 }
 
@@ -128,20 +128,40 @@ func (st *sessionStore) fromRequest(r *http.Request) *session {
 		return nil
 	}
 	key := sha256.Sum256([]byte(cookie.Value))
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	now := time.Now()
+	st.mu.RLock()
 	s := st.byKey[key]
-	if s == nil || time.Now().After(s.expires) {
-		delete(st.byKey, key)
+	if s == nil {
+		st.mu.RUnlock()
 		return nil
 	}
-	return s
+	if now.Before(s.expires) {
+		st.mu.RUnlock()
+		return s
+	}
+	st.mu.RUnlock()
+
+	st.mu.Lock()
+	s = st.byKey[key]
+	var expired *session
+	if s != nil && !time.Now().Before(s.expires) {
+		delete(st.byKey, key)
+		expired = s
+	}
+	st.mu.Unlock()
+	if expired != nil {
+		go expired.close()
+	}
+	if expired == nil && s != nil {
+		return s
+	}
+	return nil
 }
 
 // valid reports whether s has not been revoked since the request started.
 func (st *sessionStore) valid(s *session) bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
 	return st.byKey[s.key] == s && time.Now().Before(s.expires)
 }
 
@@ -201,11 +221,12 @@ func (st *sessionStore) replace(w http.ResponseWriter, oldUsername, newUsername,
 }
 
 func (st *sessionStore) all() []*session {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	now := time.Now()
 	list := make([]*session, 0, len(st.byKey))
 	for _, s := range st.byKey {
-		if time.Now().Before(s.expires) {
+		if now.Before(s.expires) {
 			list = append(list, s)
 		}
 	}

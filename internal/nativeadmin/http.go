@@ -121,8 +121,8 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Content-Security-Policy", defaultPolicy)
-	if r.Method == http.MethodGet && a.PagePath(r.URL.Path) {
-		servePage(w)
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && a.PagePath(r.URL.Path) {
+		servePageRequest(w, r)
 		return
 	}
 	a.mux.ServeHTTP(w, r)

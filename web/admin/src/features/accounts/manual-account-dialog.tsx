@@ -4,6 +4,7 @@ import { useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { GuideCollapsible } from '@/components/guide-collapsible'
 import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -130,15 +131,14 @@ export function ManualAccountDialog({ compact = false }: ManualAccountDialogProp
                 />
               )}
             </FormField>
-            <details className="bg-muted/50 rounded-md border px-3 py-2 text-xs">
-              <summary className="cursor-pointer font-medium select-none">{guide.title}</summary>
-              <ol className="text-muted-foreground mt-2 list-decimal space-y-1 pl-4">
+            <GuideCollapsible title={guide.title}>
+              <ol className="text-muted-foreground list-decimal space-y-1 pl-4">
                 {guide.steps.map(step => (
                   <li key={step}>{step}</li>
                 ))}
               </ol>
               {guide.note && <p className="text-muted-foreground mt-2">{guide.note}</p>}
-            </details>
+            </GuideCollapsible>
             {preview && (
               <Alert variant={preview.valid ? 'default' : 'destructive'}>
                 <CheckCircle2Icon />

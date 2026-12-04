@@ -3,11 +3,14 @@ package nativeadmin
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,5 +324,54 @@ func TestRenameUsernameAndBackupEndpoints(t *testing.T) {
 	triggered := decode[adminapi.BackupStatus](t, root.do(http.MethodPost, "/admin/api/backups", nil))
 	if triggered.Count != 1 || triggered.LatestAt == nil {
 		t.Fatalf("after manual backup: %+v", triggered)
+	}
+}
+
+func TestConcurrentBackupsAndParallelMonitorChecks(t *testing.T) {
+	admin, db := newTestAdmin(t)
+
+	// Concurrent backups serialize safely and produce distinct timestamped folders.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := admin.backup(context.Background()); err != nil {
+				t.Errorf("concurrent backup failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	entries, err := os.ReadDir(filepath.Join(admin.DataDir, "backups"))
+	if err != nil || len(entries) != 4 {
+		t.Fatalf("expected 4 distinct backups, got %d %v", len(entries), err)
+	}
+
+	// Parallel monitor checks execute up to monitorConcurrency simultaneously.
+	for i := range monitorConcurrency {
+		cookie := fmt.Sprintf("token=par-%d; userid=%d", i, i+1)
+		if _, _, err := db.SaveAccount(context.Background(), store.NewAccount{
+			Platform: "kugou",
+			Cookie:   cookie,
+			Profile:  &store.Profile{UserID: fmt.Sprintf("u%d", i+1), Nickname: "n", Membership: music.VIP},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var arrived atomic.Int32
+	allArrived := make(chan struct{})
+	admin.Validators["kugou"] = func(ctx context.Context, _ string) (music.AccountProfile, error) {
+		if int(arrived.Add(1)) == monitorConcurrency {
+			close(allArrived)
+		}
+		select {
+		case <-allArrived:
+			return music.AccountProfile{UserID: "u1", Nickname: "n", IsVIP: true, CanPlayVIP: true}, nil
+		case <-ctx.Done():
+			return music.AccountProfile{}, ctx.Err()
+		}
+	}
+	checkCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := admin.runCheck(checkCtx); err != nil {
+		t.Fatalf("parallel check did not complete concurrently: %v", err)
 	}
 }

@@ -11,6 +11,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { TableCell, TableRow } from '@/components/ui/table'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { useConfirm } from '@/hooks/use-confirm'
 import { api, segment } from '@/lib/api'
@@ -23,12 +24,13 @@ import { ResetPasswordDialog } from './reset-password-dialog'
 
 interface UserItemProps {
   user: User
+  layout: 'row' | 'card'
   /** The signed-in user cannot demote, rename-in-place or delete themselves here. */
   isSelf: boolean
   onOpenSecurity?: () => void
 }
 
-export function UserItem({ user, isSelf, onOpenSecurity }: UserItemProps) {
+export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps) {
   const confirm = useConfirm()
   const [renaming, setRenaming] = useState(false)
   const [resetting, setResetting] = useState(false)
@@ -55,64 +57,96 @@ export function UserItem({ user, isSelf, onOpenSecurity }: UserItemProps) {
     if (ok) remove.mutate()
   }
 
+  const menu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`管理 ${user.username}`}
+          disabled={update.isPending || remove.isPending}
+        >
+          <EllipsisIcon />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {isSelf && onOpenSecurity ? (
+          <DropdownMenuItem onSelect={onOpenSecurity}>
+            <ShieldCheckIcon />
+            前往个人与安全
+          </DropdownMenuItem>
+        ) : (
+          <DropdownMenuItem disabled={isSelf} onSelect={() => setRenaming(true)}>
+            <PencilIcon />
+            修改用户名
+          </DropdownMenuItem>
+        )}
+        <DropdownMenuItem disabled={isSelf} onSelect={() => update.mutate({ role: nextRole })}>
+          <ShieldIcon />
+          设为{ROLE_LABELS[nextRole]}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setResetting(true)}>
+          <KeyRoundIcon />
+          重置密码
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" disabled={isSelf} onSelect={confirmRemove}>
+          <Trash2Icon />
+          删除用户
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
+  if (layout === 'card') {
+    return (
+      <Item variant="outline" className="bg-card" size="sm" role="listitem">
+        <ItemMedia variant="icon">
+          <UserIcon />
+        </ItemMedia>
+        <ItemContent>
+          <ItemTitle className="flex-wrap">
+            {user.username}
+            <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>{ROLE_LABELS[user.role]}</Badge>
+            {user.twoFactorEnabled && <StatusBadge tone="success">双重验证</StatusBadge>}
+            {isSelf && <Badge variant="outline">当前账号</Badge>}
+          </ItemTitle>
+          <ItemDescription className="line-clamp-none">
+            {user.createdBy ? `${user.createdBy} ` : ''}创建于 {formatTime(user.createdAt)} · 最近登录 {formatTime(user.lastLoginAt)}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions>{menu}</ItemActions>
+        {renaming && <RenameUserDialog user={user} onClose={() => setRenaming(false)} />}
+        {resetting && <ResetPasswordDialog user={user} onClose={() => setResetting(false)} />}
+      </Item>
+    )
+  }
+
   return (
-    <Item variant="outline" size="sm" role="listitem">
-      <ItemMedia variant="icon">
-        <UserIcon />
-      </ItemMedia>
-      <ItemContent>
-        <ItemTitle className="flex-wrap">
-          {user.username}
+    <>
+      <TableRow>
+        <TableCell>
+          <div className="flex items-center gap-2">
+            <span className="font-medium">{user.username}</span>
+            {isSelf && <Badge variant="outline">当前账号</Badge>}
+          </div>
+          <div className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+            {user.createdBy ? `${user.createdBy} ` : ''}创建于 {formatTime(user.createdAt)}
+          </div>
+        </TableCell>
+        <TableCell>
           <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>{ROLE_LABELS[user.role]}</Badge>
-          {user.twoFactorEnabled && <StatusBadge tone="success">双重验证</StatusBadge>}
-          {isSelf && <Badge variant="outline">当前账号</Badge>}
-        </ItemTitle>
-        <ItemDescription className="line-clamp-none">
-          {user.createdBy ? `${user.createdBy} ` : ''}创建于 {formatTime(user.createdAt)} · 最近登录 {formatTime(user.lastLoginAt)}
-        </ItemDescription>
-      </ItemContent>
-      <ItemActions>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`管理 ${user.username}`}
-              disabled={update.isPending || remove.isPending}
-            >
-              <EllipsisIcon />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {isSelf && onOpenSecurity ? (
-              <DropdownMenuItem onSelect={onOpenSecurity}>
-                <ShieldCheckIcon />
-                前往个人与安全
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem disabled={isSelf} onSelect={() => setRenaming(true)}>
-                <PencilIcon />
-                修改用户名
-              </DropdownMenuItem>
-            )}
-            <DropdownMenuItem disabled={isSelf} onSelect={() => update.mutate({ role: nextRole })}>
-              <ShieldIcon />
-              设为{ROLE_LABELS[nextRole]}
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => setResetting(true)}>
-              <KeyRoundIcon />
-              重置密码
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" disabled={isSelf} onSelect={confirmRemove}>
-              <Trash2Icon />
-              删除用户
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </ItemActions>
+        </TableCell>
+        <TableCell>
+          <StatusBadge tone={user.twoFactorEnabled ? 'success' : 'neutral'}>
+            {user.twoFactorEnabled ? '已开启' : '未开启'}
+          </StatusBadge>
+        </TableCell>
+        <TableCell className="text-muted-foreground text-xs tabular-nums">{formatTime(user.lastLoginAt)}</TableCell>
+        <TableCell className="text-right">{menu}</TableCell>
+      </TableRow>
       {renaming && <RenameUserDialog user={user} onClose={() => setRenaming(false)} />}
       {resetting && <ResetPasswordDialog user={user} onClose={() => setResetting(false)} />}
-    </Item>
+    </>
   )
 }

@@ -116,5 +116,6 @@ func (s *Store) Import(ctx context.Context, snap Snapshot) error {
 		return err
 	}
 	s.accountsVersion.Add(1)
+	s.tokensVersion.Add(1)
 	return s.reloadSettings(ctx)
 }

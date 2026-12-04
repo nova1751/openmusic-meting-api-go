@@ -1,12 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { MusicIcon, RefreshCwIcon } from 'lucide-react'
+import { MusicIcon, RefreshCwIcon, SearchIcon } from 'lucide-react'
 import { useState } from 'react'
 import { IconButton } from '@/components/icon-button'
+import { PageHeader } from '@/components/page-header'
 import { ResourceState } from '@/components/resource-state'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { ItemGroup } from '@/components/ui/item'
+import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, segment } from '@/lib/api'
 import type { Platform } from '@/lib/api-types'
@@ -20,11 +23,13 @@ import { QRLoginDialog } from './qr-login-dialog'
 type PlatformFilter = 'all' | Platform
 
 export function AccountsPanel() {
+  const isMobile = useIsMobile()
   const queryClient = useQueryClient()
   const accounts = useQuery(queries.accounts())
   const challenges = useQuery(queries.challenges())
   const [qqAccount, setQQAccount] = useState('')
   const [filter, setFilter] = useState<PlatformFilter>('all')
+  const [search, setSearch] = useState('')
   const pendingChallenges = new Set(challenges.data?.map(challenge => challenge.accountId))
 
   const openQQ = useApiMutation({
@@ -34,7 +39,6 @@ export function AccountsPanel() {
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: keys.accounts })
 
-  // Compact triggers collapse to icons on narrow screens to keep the header readable.
   const actions = (compact: boolean) => (
     <>
       <ManualAccountDialog compact={compact} />
@@ -43,69 +47,87 @@ export function AccountsPanel() {
   )
 
   const list = accounts.data ?? []
-  const visible = filter === 'all' ? list : list.filter(account => account.platform === filter)
+  const query = search.trim().toLowerCase()
+  const visible = list.filter(account => {
+    if (filter !== 'all' && account.platform !== filter) return false
+    if (!query) return true
+    return (
+      account.nickname.toLowerCase().includes(query) ||
+      account.note.toLowerCase().includes(query) ||
+      (account.contributor ?? '').toLowerCase().includes(query)
+    )
+  })
   const activeCount = list.filter(account => account.active).length
   const validCount = list.filter(account => account.active && account.valid !== false).length
+  const description =
+    list.length > 0
+      ? `共 ${list.length} 个账号（已启用 ${activeCount} · 可用 ${validCount}），凭据加密存储在服务器上。`
+      : '管理网易云、QQ、酷狗与汽水音乐凭据，凭据仅留在服务器端。'
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>音源账号</CardTitle>
-        <CardDescription>
-          {list.length > 0
-            ? `共 ${list.length} 个账号（已启用 ${activeCount} · 可用 ${validCount}），凭据保存在服务器且不会发送到前端。`
-            : '账号凭据保存在服务器上，不会发送到此页面。'}
-        </CardDescription>
-        <CardAction className="flex gap-2">
-          <IconButton label="刷新" onClick={refresh}>
-            <RefreshCwIcon />
-          </IconButton>
-          {actions(true)}
-        </CardAction>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        {list.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="按平台筛选">
-            <Button
-              size="sm"
-              variant={filter === 'all' ? 'default' : 'outline'}
-              onClick={() => setFilter('all')}
-              className="h-7 gap-1.5 px-2.5 text-xs"
-            >
-              全部
-              <Badge variant={filter === 'all' ? 'secondary' : 'outline'} className="px-1.5 py-0 text-[10px]">
-                {list.length}
-              </Badge>
-            </Button>
-            {PLATFORMS.map(platform => {
-              const count = list.filter(item => item.platform === platform.value).length
-              const active = filter === platform.value
-              return (
-                <Button
-                  key={platform.value}
-                  size="sm"
-                  variant={active ? 'default' : 'outline'}
-                  onClick={() => setFilter(platform.value)}
-                  className="h-7 gap-1.5 px-2.5 text-xs"
-                >
-                  {platform.label}
-                  <Badge variant={active ? 'secondary' : 'outline'} className="px-1.5 py-0 text-[10px]">
-                    {count}
-                  </Badge>
-                </Button>
-              )
-            })}
-          </div>
-        )}
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        title="音源账号"
+        description={description}
+        actions={
+          <>
+            <IconButton label="刷新" onClick={refresh}>
+              <RefreshCwIcon />
+            </IconButton>
+            {actions(true)}
+          </>
+        }
+      />
 
-        {visible.length > 0 ? (
+      {list.length > 0 && (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <Tabs value={filter} onValueChange={value => setFilter(value as PlatformFilter)}>
+            <TabsList
+              className="h-auto! flex-wrap justify-start gap-1"
+              aria-label="按平台筛选"
+            >
+              <TabsTrigger value="all" className="h-7! flex-none gap-1.5 px-2.5 text-xs">
+                全部
+                <span className="text-muted-foreground tabular-nums">{list.length}</span>
+              </TabsTrigger>
+              {PLATFORMS.map(platform => {
+                const count = list.filter(item => item.platform === platform.value).length
+                return (
+                  <TabsTrigger key={platform.value} value={platform.value} className="h-7! flex-none gap-1.5 px-2.5 text-xs">
+                    {platform.label}
+                    <span className="text-muted-foreground tabular-nums">{count}</span>
+                  </TabsTrigger>
+                )
+              })}
+            </TabsList>
+          </Tabs>
+          {list.length > 4 && (
+            <div className="w-full sm:w-60">
+              <InputGroup>
+                <InputGroupAddon>
+                  <SearchIcon />
+                </InputGroupAddon>
+                <InputGroupInput
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                  placeholder="搜索昵称或备注…"
+                  aria-label="搜索账号"
+                />
+              </InputGroup>
+            </div>
+          )}
+        </div>
+      )}
+
+      {visible.length > 0 ? (
+        isMobile ? (
           <ItemGroup className="gap-3">
             {visible.map(account => (
               <AccountItem
                 key={account.id}
                 account={account}
+                layout="card"
                 hasChallenge={pendingChallenges.has(account.id)}
-                // The server runs one verification browser, so every button waits.
                 openQQ={{
                   pending: openQQ.isPending,
                   opening: openQQ.isPending && openQQ.variables === account.id,
@@ -114,21 +136,62 @@ export function AccountsPanel() {
               />
             ))}
           </ItemGroup>
-        ) : list.length > 0 ? (
+        ) : (
+          <div className="bg-card overflow-hidden rounded-lg border">
+            <Table className="[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>账号</TableHead>
+                  <TableHead>会员与标签</TableHead>
+                  <TableHead>状态与验证</TableHead>
+                  <TableHead className="w-24">启用</TableHead>
+                  <TableHead className="text-right">操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {visible.map(account => (
+                  <AccountItem
+                    key={account.id}
+                    account={account}
+                    layout="row"
+                    hasChallenge={pendingChallenges.has(account.id)}
+                    // The server runs one verification browser, so every button waits.
+                    openQQ={{
+                      pending: openQQ.isPending,
+                      opening: openQQ.isPending && openQQ.variables === account.id,
+                      open: () => openQQ.mutate(account.id),
+                    }}
+                  />
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        )
+      ) : list.length > 0 ? (
+        <div className="bg-card rounded-lg border p-6">
           <ResourceState
             loading={false}
             empty={{
               icon: MusicIcon,
-              title: `暂无${platformLabel(filter)}账号`,
-              description: '可以通过上方“手动添加”或“扫码登录”添加该平台账号。',
+              title: query ? '没有匹配的账号' : `暂无${filter === 'all' ? '' : platformLabel(filter)}账号`,
+              description: query ? '请尝试更换关键词或清除筛选。' : '可以通过上方“手动添加”或“扫码登录”添加该平台账号。',
               action: (
-                <Button size="sm" variant="outline" onClick={() => setFilter('all')}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setFilter('all')
+                    setSearch('')
+                  }}
+                >
                   查看全部账号
                 </Button>
               ),
             }}
           />
-        ) : (
+        </div>
+      ) : (
+        <div className="bg-card rounded-lg border p-6">
           <ResourceState
             loading={accounts.isPending}
             error={accounts.error}
@@ -140,8 +203,9 @@ export function AccountsPanel() {
               action: <div className="flex gap-2">{actions(false)}</div>,
             }}
           />
-        )}
-      </CardContent>
+        </div>
+      )}
+
       {qqAccount && (
         <QQVerificationDialog
           accountId={qqAccount}
@@ -149,6 +213,6 @@ export function AccountsPanel() {
           onResolved={() => setQQAccount('')}
         />
       )}
-    </Card>
+    </div>
   )
 }

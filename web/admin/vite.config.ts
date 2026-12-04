@@ -39,6 +39,18 @@ export default defineConfig(({ mode }) => {
       outDir: fileURLToPath(new URL('../../internal/nativeadmin/ui/dist', import.meta.url)),
       emptyOutDir: true,
       assetsDir: 'assets',
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react-vendor'
+            if (/[\\/]node_modules[\\/]@tanstack[\\/]react-query[\\/]/.test(id)) return 'query-vendor'
+            if (/[\\/]node_modules[\\/](radix-ui|@radix-ui|input-otp|sonner|next-themes)[\\/]/.test(id)) return 'ui-vendor'
+            if (/[\\/]node_modules[\\/](react-hook-form|@hookform|zod)[\\/]/.test(id)) return 'form-vendor'
+            if (/[\\/]node_modules[\\/]lucide-react[\\/]/.test(id)) return 'icons-vendor'
+          },
+        },
+      },
     },
     test: {
       environment: 'jsdom',

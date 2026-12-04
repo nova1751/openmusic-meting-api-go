@@ -468,7 +468,7 @@ func (s *Store) PlaybackAccounts(ctx context.Context) (map[string][]music.Accoun
 
 // playbackCache keeps decrypted playback credentials until accounts change.
 type playbackCache struct {
-	mu       sync.Mutex
+	mu       sync.RWMutex
 	version  uint64
 	loaded   bool
 	accounts map[string][]music.Account
@@ -476,9 +476,18 @@ type playbackCache struct {
 
 // CachedPlaybackAccounts is PlaybackAccounts without a query per request.
 func (s *Store) CachedPlaybackAccounts(ctx context.Context) (map[string][]music.Account, error) {
+	s.playback.mu.RLock()
+	version := s.accountsVersion.Load()
+	if s.playback.loaded && s.playback.version == version {
+		accounts := s.playback.accounts
+		s.playback.mu.RUnlock()
+		return accounts, nil
+	}
+	s.playback.mu.RUnlock()
+
 	s.playback.mu.Lock()
 	defer s.playback.mu.Unlock()
-	version := s.accountsVersion.Load()
+	version = s.accountsVersion.Load()
 	if s.playback.loaded && s.playback.version == version {
 		return s.playback.accounts, nil
 	}

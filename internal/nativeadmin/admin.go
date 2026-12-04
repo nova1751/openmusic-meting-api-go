@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
@@ -56,6 +57,7 @@ type Admin struct {
 	logins    *loginLimiter
 	// passwordSlots bounds concurrent password hashing so a login flood cannot exhaust memory.
 	passwordSlots chan struct{}
+	backupMu      sync.Mutex
 	backups       chan struct{}
 	monitor       monitorState
 }

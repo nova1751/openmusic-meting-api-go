@@ -24,13 +24,13 @@ func (s *Server) writeResult(w http.ResponseWriter, r *http.Request, req music.R
 			http.Redirect(w, r, result.Link.URL, http.StatusFound)
 			return
 		}
-		jsonResponse(w, 200, result.Link)
+		jsonResponseFor(w, r, 200, result.Link)
 	case "pic":
 		http.Redirect(w, r, result.Image, http.StatusFound)
 	case "lrc":
 		if req.Format == "json" {
 			l := result.Lyrics
-			jsonResponse(w, 200, map[string]any{
+			jsonResponseFor(w, r, 200, map[string]any{
 				"version": 1, "lyric": l.Lyric, "translation": l.Translation, "romanization": l.Romanized,
 				"wordLyric": l.WordLyric, "wordFormat": l.WordFormat, "source": valueOr(l.Source, "lrc"),
 			})
@@ -46,24 +46,24 @@ func (s *Server) writeResult(w http.ResponseWriter, r *http.Request, req music.R
 			list[i].Pic = makeLink(base, item.Pic, req, "pic")
 			list[i].Lyric = makeLink(base, item.Lyric, req, "lrc")
 		}
-		jsonResponse(w, 200, list)
+		jsonResponseFor(w, r, 200, list)
 	}
 }
 
-func writeRoom(w http.ResponseWriter, kind string, result music.Result) {
+func writeRoom(w http.ResponseWriter, r *http.Request, kind string, result music.Result) {
 	switch kind {
 	case "url":
 		if result.Link.URL == "" {
 			fail(w, 403, "MUSIC_URL_UNAVAILABLE", "未获得可用播放地址")
 			return
 		}
-		jsonResponse(w, 200, result.Link)
+		jsonResponseFor(w, r, 200, result.Link)
 	case "pic":
-		jsonResponse(w, 200, result.Image)
+		jsonResponseFor(w, r, 200, result.Image)
 	case "lrc":
-		jsonResponse(w, 200, map[string]string{"lyric": result.Lyrics.Lyric, "tlyric": result.Lyrics.Translation})
+		jsonResponseFor(w, r, 200, map[string]string{"lyric": result.Lyrics.Lyric, "tlyric": result.Lyrics.Translation})
 	default:
-		jsonResponse(w, 200, nonNilItems(result.Items))
+		jsonResponseFor(w, r, 200, nonNilItems(result.Items))
 	}
 }
 

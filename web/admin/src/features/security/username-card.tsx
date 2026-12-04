@@ -4,6 +4,7 @@ import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { OtpField } from '@/components/otp-field'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -74,7 +75,7 @@ export function UsernameCard({ requireCode }: { requireCode: boolean }) {
             </FormField>
             {requireCode && (
               <FormField control={form.control} name="code" label="双重验证码">
-                {field => <Input {...field} inputMode="numeric" autoComplete="one-time-code" maxLength={6} />}
+                {field => <OtpField {...field} />}
               </FormField>
             )}
             <Field orientation="horizontal">

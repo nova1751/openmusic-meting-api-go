@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
@@ -186,6 +187,53 @@ func TestTokensAreHashedAndCounted(t *testing.T) {
 	if _, err := s.TokenID(ctx, secret); !errors.Is(err, ErrNotFound) {
 		t.Fatal("deleted token still valid")
 	}
+}
+
+func TestTokenCacheAndConcurrentPlaybackReads(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	created, secret, err := s.CreateToken(ctx, "hot", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.TokenID(ctx, secret); err != nil || got != created.ID {
+		t.Fatalf("warm lookup: %q %v", got, err)
+	}
+	// Remove the row behind the store's back without bumping tokensVersion to
+	// prove hot lookups are served from memory without touching SQLite.
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM api_tokens WHERE id = ?", created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.TokenID(ctx, secret); err != nil || got != created.ID {
+		t.Fatalf("expected memory cache hit, got %q %v", got, err)
+	}
+	// Creating another token bumps tokensVersion and refreshes the cache from SQLite.
+	second, secondSecret, err := s.CreateToken(ctx, "hot-2", "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TokenID(ctx, secret); !errors.Is(err, ErrNotFound) {
+		t.Fatal("cache was not invalidated after version bump")
+	}
+	if got, err := s.TokenID(ctx, secondSecret); err != nil || got != second.ID {
+		t.Fatalf("second lookup: %q %v", got, err)
+	}
+
+	if _, _, err := s.SaveAccount(ctx, NewAccount{Platform: "netease", Cookie: "MUSIC_U=race", Profile: &Profile{UserID: "9", Membership: music.VIP}}); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				got, err := s.CachedPlaybackAccounts(ctx)
+				if err != nil || len(got["netease"]) != 1 {
+					t.Errorf("concurrent CachedPlaybackAccounts: %+v %v", got, err)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestSettingsAndEvents(t *testing.T) {

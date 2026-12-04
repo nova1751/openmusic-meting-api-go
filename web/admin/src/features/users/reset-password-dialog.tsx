@@ -3,6 +3,7 @@ import { useId } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,7 +14,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, segment } from '@/lib/api'
@@ -48,7 +48,7 @@ export function ResetPasswordDialog({ user, onClose }: ResetPasswordDialogProps)
         </DialogHeader>
         <form id={formId} onSubmit={form.handleSubmit(values => reset.mutate(values))} noValidate>
           <FormField control={form.control} name="password" label="新密码" description="至少 8 位">
-            {field => <Input {...field} type="password" autoComplete="new-password" autoFocus />}
+            {field => <PasswordInput {...field} autoComplete="new-password" autoFocus />}
           </FormField>
         </form>
         <DialogFooter>

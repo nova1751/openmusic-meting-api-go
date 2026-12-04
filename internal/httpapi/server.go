@@ -17,6 +17,7 @@ import (
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/auth"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 type Source struct {
@@ -52,7 +53,7 @@ func New(options Options) *Server { return &Server{options} }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if s.Admin != nil && s.AdminPage != nil && r.Method == http.MethodGet && s.AdminPage(path) {
+	if s.Admin != nil && s.AdminPage != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.AdminPage(path) {
 		s.Admin.ServeHTTP(w, r)
 		return
 	}
@@ -241,7 +242,7 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request, cookie string) {
 		}
 	}
 	if room && !(req.Type == "lrc" && req.Format == "json") {
-		writeRoom(w, req.Type, result)
+		writeRoom(w, r, req.Type, result)
 		return
 	}
 	s.writeResult(w, r, req, result)
@@ -311,10 +312,14 @@ func (s *Server) roomFM(w http.ResponseWriter, r *http.Request, body []byte) {
 	jsonResponse(w, 200, map[string]any{"success": true, "data": songs})
 }
 
+const minJSONGzipBytes = 1024
+
 func jsonResponse(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	providerhttp.WriteJSON(w, nil, status, body, 0)
+}
+
+func jsonResponseFor(w http.ResponseWriter, r *http.Request, status int, body any) {
+	providerhttp.WriteJSON(w, r, status, body, minJSONGzipBytes)
 }
 
 func fail(w http.ResponseWriter, status int, code, message string) {

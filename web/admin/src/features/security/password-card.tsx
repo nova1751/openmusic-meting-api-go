@@ -3,11 +3,11 @@ import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { OtpField } from '@/components/otp-field'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldGroup } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
@@ -59,7 +59,7 @@ export function PasswordCard({ requireCode }: { requireCode: boolean }) {
             </FormField>
             {requireCode && (
               <FormField control={form.control} name="code" label="双重验证码">
-                {field => <Input {...field} inputMode="numeric" autoComplete="one-time-code" maxLength={6} />}
+                {field => <OtpField {...field} />}
               </FormField>
             )}
             <Field orientation="horizontal">

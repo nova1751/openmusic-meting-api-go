@@ -11,14 +11,15 @@ import {
   ShieldCheckIcon,
   UsersIcon,
 } from 'lucide-react'
+import { PageHeader } from '@/components/page-header'
 import { ResourceState } from '@/components/resource-state'
 import { StatusBadge, type StatusTone } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, ApiError } from '@/lib/api'
 import type { Account, MonitorEvent, Platform } from '@/lib/api-types'
@@ -88,6 +89,17 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
 
   return (
     <div className="flex flex-col gap-6">
+      <PageHeader
+        title="仪表盘"
+        description="运行状态、平台覆盖与最近监测事件"
+        actions={
+          <Button size="sm" onClick={() => checkNow.mutate()} disabled={checking}>
+            {checking ? <Spinner /> : <PlayIcon />}
+            立即检查账号
+          </Button>
+        }
+      />
+
       {(pendingChallenges > 0 || invalidCount > 0 || twoFactor.data?.enabled === false) && (
         <div className="flex flex-col gap-3">
           {pendingChallenges > 0 && (
@@ -129,7 +141,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
         </div>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="gap-3 py-4">
           <CardHeader className="px-4">
             <CardDescription>音源账号</CardDescription>
@@ -228,24 +240,31 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           </CardHeader>
           <CardContent>
             {recentEvents.length > 0 ? (
-              <ItemGroup>
-                {recentEvents.map(entry => {
-                  const meta = EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
-                  return (
-                    <Item key={entry.id} size="sm" className="px-0" role="listitem">
-                      <ItemMedia>
-                        <StatusBadge tone={meta.tone} className="w-20">
-                          {meta.label}
-                        </StatusBadge>
-                      </ItemMedia>
-                      <ItemContent>
-                        <ItemTitle className="font-normal">{eventDetail(entry)}</ItemTitle>
-                        <ItemDescription>{formatTime(entry.at)}</ItemDescription>
-                      </ItemContent>
-                    </Item>
-                  )
-                })}
-              </ItemGroup>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-24">事件</TableHead>
+                    <TableHead>详情</TableHead>
+                    <TableHead className="w-36 text-right">时间</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {recentEvents.map(entry => {
+                    const meta = EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                    return (
+                      <TableRow key={entry.id}>
+                        <TableCell>
+                          <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+                        </TableCell>
+                        <TableCell className="max-w-xs truncate">{eventDetail(entry)}</TableCell>
+                        <TableCell className="text-muted-foreground text-right text-xs tabular-nums">
+                          {formatTime(entry.at)}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
             ) : (
               <ResourceState
                 loading={events.isPending}
@@ -255,7 +274,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
                 empty={{
                   icon: ActivityIcon,
                   title: '暂无监测记录',
-                  description: '开启定期监测或点击右侧“立即检查账号”后会在此显示结果。',
+                  description: '开启定期监测或点击右上角“立即检查账号”后会在此显示结果。',
                 }}
               />
             )}

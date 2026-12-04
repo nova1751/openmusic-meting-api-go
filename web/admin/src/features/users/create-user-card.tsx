@@ -3,6 +3,7 @@ import { PlusIcon } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldGroup } from '@/components/ui/field'
@@ -44,7 +45,7 @@ export function CreateUserCard() {
               {field => <Input {...field} autoComplete="off" />}
             </FormField>
             <FormField control={form.control} name="password" label="密码" description="至少 8 位">
-              {field => <Input {...field} type="password" autoComplete="new-password" />}
+              {field => <PasswordInput {...field} autoComplete="new-password" />}
             </FormField>
             <FormField control={form.control} name="role" label="角色">
               {field => (

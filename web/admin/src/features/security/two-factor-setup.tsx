@@ -4,9 +4,9 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { OtpField } from '@/components/otp-field'
 import { Button } from '@/components/ui/button'
 import { Field, FieldGroup } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
 import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
@@ -84,7 +84,7 @@ export function TwoFactorSetup() {
           </ItemContent>
         </Item>
         <FormField control={form.control} name="code" label="验证码">
-          {field => <Input {...field} inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus />}
+          {field => <OtpField {...field} autoFocus />}
         </FormField>
         <Field orientation="horizontal">
           <Button type="submit" disabled={enable.isPending || start.isPending}>

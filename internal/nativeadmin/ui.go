@@ -2,12 +2,17 @@ package nativeadmin
 
 import (
 	"bytes"
+	"compress/gzip"
 	"embed"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
+	"sync"
+
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 // The admin UI is built from web/admin with Vite into ui/dist, which is not
@@ -20,7 +25,11 @@ import (
 var embeddedUI embed.FS
 
 // uiFiles is the Vite output directory. Tests replace it with a fixture.
-var uiFiles = mustSub(embeddedUI, "ui/dist")
+var (
+	defaultUIFiles     = mustSub(embeddedUI, "ui/dist")
+	uiFiles            = defaultUIFiles
+	embeddedGzipAssets sync.Map
+)
 
 func mustSub(fsys fs.FS, dir string) fs.FS {
 	sub, err := fs.Sub(fsys, dir)
@@ -41,7 +50,12 @@ const pagePolicy = "default-src 'self'; script-src 'self' 'nonce-%[1]s'; style-s
 
 // servePage writes the single-page app shell with a fresh nonce. Radix UI
 // injects <style> elements at runtime, which a plain 'self' policy rejects.
+// Note: HTML with a per-request CSP nonce is never gzip-compressed (BREACH).
 func servePage(w http.ResponseWriter) {
+	servePageRequest(w, nil)
+}
+
+func servePageRequest(w http.ResponseWriter, r *http.Request) {
 	page, err := fs.ReadFile(uiFiles, "index.html")
 	if err != nil {
 		http.Error(w, "admin UI is not built: run `pnpm run build` in web/admin, or use `pnpm dev` there during development",
@@ -56,7 +70,45 @@ func servePage(w http.ResponseWriter) {
 	page = bytes.ReplaceAll(page, []byte(noncePlaceholder), []byte(nonce))
 	w.Header().Set("Content-Security-Policy", strings.ReplaceAll(pagePolicy, "%[1]s", nonce))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(page)
+	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+	w.WriteHeader(http.StatusOK)
+	if r == nil || r.Method != http.MethodHead {
+		_, _ = w.Write(page)
+	}
+}
+
+func isCompressibleAsset(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".css", ".svg", ".json", ".txt", ".wasm", ".map":
+		return true
+	default:
+		return false
+	}
+}
+
+func compressedAsset(name string, raw []byte) ([]byte, bool) {
+	if len(raw) < 256 || !isCompressibleAsset(name) {
+		return nil, false
+	}
+	if uiFiles == defaultUIFiles {
+		if cached, ok := embeddedGzipAssets.Load(name); ok {
+			gz := cached.([]byte)
+			return gz, len(gz) > 0 && len(gz) < len(raw)
+		}
+		gz, err := providerhttp.GzipBytes(raw, gzip.BestCompression)
+		if err != nil || len(gz) >= len(raw) {
+			embeddedGzipAssets.Store(name, []byte(nil))
+			return nil, false
+		}
+		actual, _ := embeddedGzipAssets.LoadOrStore(name, gz)
+		gz = actual.([]byte)
+		return gz, len(gz) > 0 && len(gz) < len(raw)
+	}
+	gz, err := providerhttp.GzipBytes(raw, gzip.DefaultCompression)
+	if err != nil || len(gz) >= len(raw) {
+		return nil, false
+	}
+	return gz, true
 }
 
 // serveAsset serves the content-hashed files Vite places in ui/dist/assets.
@@ -78,5 +130,23 @@ func serveAsset(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	// File names change whenever content does.
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	_, _ = w.Write(data)
+	if isCompressibleAsset(name) {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if providerhttp.AcceptsGzip(r) {
+			if gz, ok := compressedAsset(name, data); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+				w.WriteHeader(http.StatusOK)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(gz)
+				}
+				return
+			}
+		}
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
 }

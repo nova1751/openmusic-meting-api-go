@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
-import { UserIcon } from 'lucide-react'
+import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useSession } from '@/hooks/use-session'
@@ -14,15 +15,20 @@ export function SecurityPanel() {
   const session = useSession()
   const twoFactor = useQuery(queries.twoFactor())
   const requireCode = twoFactor.data?.enabled === true
+  const initials = session?.username.trim().slice(0, 2).toUpperCase() || '?'
 
   return (
     <div className="flex flex-col gap-6">
+      <PageHeader title="个人与安全" description="管理当前登录账号的用户名、密码与双重验证。" />
+
       {session && (
         <Card>
           <CardHeader className="flex flex-row items-center gap-3 space-y-0">
-            <div className="bg-muted flex size-10 shrink-0 items-center justify-center rounded-full">
-              <UserIcon className="text-muted-foreground size-5" />
-            </div>
+            <Avatar className="size-10 rounded-full">
+              <AvatarFallback aria-hidden="true" className="bg-primary/10 text-primary text-sm font-semibold">
+                {initials}
+              </AvatarFallback>
+            </Avatar>
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="truncate">{session.username}</CardTitle>
@@ -36,7 +42,7 @@ export function SecurityPanel() {
                 )}
               </div>
               <CardDescription className="mt-1">
-                可在此修改当前登录账号的用户名、密码与双重验证设置。
+                用户名与密码修改均通过同源 CSRF 校验，保存后其他设备的登录会自动失效。
               </CardDescription>
             </div>
           </CardHeader>

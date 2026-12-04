@@ -24,12 +24,15 @@ type Account struct {
 }
 
 type AccountPool struct {
-	accounts   []Account
-	next       atomic.Uint64
-	mu         sync.Mutex
-	cooldown   map[int]time.Time
-	loader     func() ([]Account, error)
-	generation uint64
+	accounts      []Account
+	next          atomic.Uint64
+	mu            sync.RWMutex
+	cooldown      map[int]time.Time
+	loader        func() ([]Account, error)
+	versionFn     func() uint64
+	loadedVersion uint64
+	hasLoaded     bool
+	generation    uint64
 }
 
 func NewAccountPool(accounts []Account) *AccountPool {
@@ -41,28 +44,70 @@ func (p *AccountPool) SetLoader(loader func() ([]Account, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.loader = loader
+	p.versionFn = nil
+	p.hasLoaded = false
 }
 
-func (p *AccountPool) Lookup(ctx context.Context, req Request, provider Provider) (Result, error) {
-	if req.Cookie != "" {
-		return provider.Lookup(ctx, req)
-	}
+// SetVersionedLoader refreshes accounts only when version returns a new value,
+// keeping warm lookups lock-contention-free and avoiding per-request copies.
+func (p *AccountPool) SetVersionedLoader(version func() uint64, loader func() ([]Account, error)) {
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.versionFn = version
+	p.loader = loader
+	p.hasLoaded = false
+}
+
+func (p *AccountPool) loadAccounts() ([]Account, uint64, error) {
+	if p.versionFn != nil {
+		version := p.versionFn()
+		p.mu.RLock()
+		if p.hasLoaded && p.loadedVersion == version {
+			accounts, generation := p.accounts, p.generation
+			p.mu.RUnlock()
+			return accounts, generation, nil
+		}
+		p.mu.RUnlock()
+	} else if p.loader == nil {
+		p.mu.RLock()
+		accounts, generation := p.accounts, p.generation
+		p.mu.RUnlock()
+		return accounts, generation, nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var targetVersion uint64
+	if p.versionFn != nil {
+		targetVersion = p.versionFn()
+		if p.hasLoaded && p.loadedVersion == targetVersion {
+			return p.accounts, p.generation, nil
+		}
+	}
 	if p.loader != nil {
 		accounts, err := p.loader()
 		if err != nil {
-			p.mu.Unlock()
-			return Result{}, err
+			return nil, 0, err
 		}
 		if !slices.Equal(accounts, p.accounts) {
 			p.accounts = slices.Clone(accounts)
 			p.cooldown = make(map[int]time.Time)
 			p.generation++
 		}
+		p.loadedVersion = targetVersion
+		p.hasLoaded = true
 	}
-	accounts := slices.Clone(p.accounts)
-	generation := p.generation
-	p.mu.Unlock()
+	return p.accounts, p.generation, nil
+}
+
+func (p *AccountPool) Lookup(ctx context.Context, req Request, provider Provider) (Result, error) {
+	if req.Cookie != "" {
+		return provider.Lookup(ctx, req)
+	}
+	accounts, generation, err := p.loadAccounts()
+	if err != nil {
+		return Result{}, err
+	}
 	switch req.Type {
 	case "url":
 		return p.play(ctx, req, provider, accounts)
