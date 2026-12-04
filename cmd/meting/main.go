@@ -145,8 +145,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	api := httpapi.New(options)
 
+	serverLog := slog.NewLogLogger(logger.Handler(), slog.LevelWarn)
 	servers := []*http.Server{{
-		Addr: cfg.Addr, Handler: api,
+		Addr: cfg.Addr, Handler: api, ErrorLog: serverLog,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 125 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
 	}}
@@ -163,7 +164,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			return errors.New("site gateway must listen on a loopback IP")
 		}
 		servers = append(servers, &http.Server{
-			Addr: addr, Handler: gateway, ReadHeaderTimeout: 5 * time.Second,
+			Addr: addr, Handler: gateway, ErrorLog: serverLog, ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
 		})

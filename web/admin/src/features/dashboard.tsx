@@ -7,6 +7,7 @@ import {
   UsersIcon,
 } from 'lucide-react'
 import { lazy, Suspense, useState } from 'react'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { ModeToggle } from '@/components/mode-toggle'
 import { PanelSkeleton } from '@/components/panel-skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -87,16 +88,20 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
             </div>
             {TABS.map(({ value, panel: Panel }) => (
               <TabsContent key={value} value={value}>
-                <Suspense fallback={<PanelSkeleton />}>
-                  <Panel />
-                </Suspense>
+                <ErrorBoundary resetKey={tab}>
+                  <Suspense fallback={<PanelSkeleton />}>
+                    <Panel />
+                  </Suspense>
+                </ErrorBoundary>
               </TabsContent>
             ))}
           </Tabs>
         ) : (
-          <Suspense fallback={<PanelSkeleton />}>
-            <SecurityPanel />
-          </Suspense>
+          <ErrorBoundary>
+            <Suspense fallback={<PanelSkeleton />}>
+              <SecurityPanel />
+            </Suspense>
+          </ErrorBoundary>
         )}
       </main>
     </div>

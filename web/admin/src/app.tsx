@@ -2,6 +2,7 @@ import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-q
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ConfirmProvider } from '@/components/confirm-dialog'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -24,9 +25,11 @@ export function App() {
       <ThemeProvider>
         <TooltipProvider>
           <ConfirmProvider>
-            <Suspense fallback={<Loading />}>
-              <Root />
-            </Suspense>
+            <ErrorBoundary fullScreen>
+              <Suspense fallback={<Loading />}>
+                <Root />
+              </Suspense>
+            </ErrorBoundary>
           </ConfirmProvider>
           <Toaster position="bottom-right" />
         </TooltipProvider>
