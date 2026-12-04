@@ -3,6 +3,7 @@ import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldGroup } from '@/components/ui/field'
@@ -51,10 +52,10 @@ export function PasswordCard({ requireCode }: { requireCode: boolean }) {
         <form onSubmit={form.handleSubmit(submit)} noValidate>
           <FieldGroup>
             <FormField control={form.control} name="currentPassword" label="当前密码">
-              {field => <Input {...field} type="password" autoComplete="current-password" />}
+              {field => <PasswordInput {...field} autoComplete="current-password" />}
             </FormField>
             <FormField control={form.control} name="newPassword" label="新密码" description="至少 8 位">
-              {field => <Input {...field} type="password" autoComplete="new-password" />}
+              {field => <PasswordInput {...field} autoComplete="new-password" />}
             </FormField>
             {requireCode && (
               <FormField control={form.control} name="code" label="双重验证码">

@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 )
 
 const (
@@ -74,6 +77,58 @@ func (a *Admin) backup(ctx context.Context) error {
 		return err
 	}
 	return pruneBackups(root)
+}
+
+func (a *Admin) readBackupStatus() (adminapi.BackupStatus, error) {
+	status := adminapi.BackupStatus{MaxKept: backupsKept, KeyInDir: a.backupKey != ""}
+	entries, err := os.ReadDir(filepath.Join(a.DataDir, "backups"))
+	if errors.Is(err, os.ErrNotExist) {
+		return status, nil
+	}
+	if err != nil {
+		return status, err
+	}
+	var latest time.Time
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		ts, err := time.ParseInLocation(backupLayout, entry.Name(), time.Local)
+		if err != nil {
+			continue
+		}
+		status.Count++
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	if !latest.IsZero() {
+		ms := latest.UnixMilli()
+		status.LatestAt = &ms
+	}
+	return status, nil
+}
+
+func (a *Admin) getBackupStatus(w http.ResponseWriter, r *http.Request, _ *session) {
+	status, err := a.readBackupStatus()
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (a *Admin) triggerBackup(w http.ResponseWriter, r *http.Request, _ *session) {
+	if err := a.backup(r.Context()); err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	status, err := a.readBackupStatus()
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func pruneBackups(root string) error {

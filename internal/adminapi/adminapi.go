@@ -59,6 +59,12 @@ type LoginResponse struct {
 
 // Profile
 
+type ChangeUsernameRequest struct {
+	NewUsername     string `json:"newUsername"`
+	CurrentPassword string `json:"currentPassword"`
+	Code            string `json:"code,omitempty"`
+}
+
 type ChangePasswordRequest struct {
 	CurrentPassword string `json:"currentPassword"`
 	NewPassword     string `json:"newPassword"`
@@ -100,6 +106,7 @@ type CreateUserRequest struct {
 }
 
 type UpdateUserRequest struct {
+	Username *string `json:"username,omitempty"`
 	Role     *Role   `json:"role,omitempty"`
 	Password *string `json:"password,omitempty"`
 }
@@ -291,4 +298,13 @@ type UpdateWebhookRequest struct {
 	ContentType  *string            `json:"contentType,omitempty"`
 	Headers      *map[string]string `json:"headers,omitempty"`
 	BodyTemplate *string            `json:"bodyTemplate,omitempty"`
+}
+
+// Backups
+
+type BackupStatus struct {
+	Count    int    `json:"count"`
+	MaxKept  int    `json:"maxKept"`
+	LatestAt *int64 `json:"latestAt" tstype:"number | null,required"`
+	KeyInDir bool   `json:"keyInDir"`
 }

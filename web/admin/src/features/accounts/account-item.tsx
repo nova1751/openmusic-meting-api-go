@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import type { Account } from '@/lib/api-types'
+import { formatTime } from '@/lib/utils'
 import { AccountMenu } from './account-menu'
 import { AccountStatusBadges, AccountTitleBadges } from './account-badges'
 import { EditAccountDialog } from './edit-account-dialog'
@@ -45,6 +46,7 @@ export function AccountItem({ account, hasChallenge, openQQ }: AccountItemProps)
         <ItemDescription className="flex flex-wrap items-center gap-2">
           <AccountStatusBadges account={account} />
           {account.valid === false && account.validationError && <span>{account.validationError}</span>}
+          {account.validatedAt && <span>上次验证 {formatTime(account.validatedAt)}</span>}
           {account.note && <span className="truncate">{account.note}</span>}
         </ItemDescription>
       </ItemContent>

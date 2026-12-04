@@ -265,3 +265,61 @@ func TestVerifyNodeScryptBase64AndLegacyImportCompat(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameUsernameAndBackupEndpoints(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	otherSession := login(t, admin, "admin", "local-fixture-password", "")
+
+	// Create another user so collisions and admin-side rename can be tested.
+	expect(t, root.do(http.MethodPost, "/admin/api/users", adminapi.CreateUserRequest{
+		Username: "helper", Password: "helper-password", Role: adminapi.RoleUser,
+	}), http.StatusCreated)
+	helperClient := login(t, admin, "helper", "helper-password", "")
+
+	// Validation and collision guards on self-rename.
+	expect(t, root.do(http.MethodPut, "/admin/api/profile/username", adminapi.ChangeUsernameRequest{
+		NewUsername: "admin", CurrentPassword: "local-fixture-password",
+	}), http.StatusBadRequest)
+	expect(t, root.do(http.MethodPut, "/admin/api/profile/username", adminapi.ChangeUsernameRequest{
+		NewUsername: "owner", CurrentPassword: "wrong-password",
+	}), http.StatusForbidden)
+	expect(t, root.do(http.MethodPut, "/admin/api/profile/username", adminapi.ChangeUsernameRequest{
+		NewUsername: "helper", CurrentPassword: "local-fixture-password",
+	}), http.StatusConflict)
+
+	// Self-rename via /users/{self} is rejected to ensure session/CSRF rotation.
+	selfRename := "owner"
+	expect(t, root.do(http.MethodPatch, "/admin/api/users/admin", adminapi.UpdateUserRequest{Username: &selfRename}), http.StatusBadRequest)
+
+	// Successful self-rename rotates session cookie and CSRF and revokes other sessions.
+	res := root.do(http.MethodPut, "/admin/api/profile/username", adminapi.ChangeUsernameRequest{
+		NewUsername: "owner", CurrentPassword: "local-fixture-password",
+	})
+	expect(t, res, http.StatusOK)
+	nextSession := decode[adminapi.Session](t, res)
+	if nextSession.Username != "owner" || nextSession.CSRF == "" || nextSession.CSRF == root.csrf {
+		t.Fatalf("unexpected rotated session: %+v", nextSession)
+	}
+	root.cookie, root.csrf = res.Result().Cookies()[0], nextSession.CSRF
+	expect(t, root.do(http.MethodGet, "/admin/api/session", nil), http.StatusOK)
+	expect(t, otherSession.do(http.MethodGet, "/admin/api/session", nil), http.StatusUnauthorized)
+	login(t, admin, "owner", "local-fixture-password", "")
+
+	// Admin-side rename of another user revokes that user's sessions and checks collisions.
+	expect(t, root.do(http.MethodPatch, "/admin/api/users/helper", adminapi.UpdateUserRequest{Username: &selfRename}), http.StatusConflict)
+	renamedHelper := "assistant"
+	expect(t, root.do(http.MethodPatch, "/admin/api/users/helper", adminapi.UpdateUserRequest{Username: &renamedHelper}), http.StatusOK)
+	expect(t, helperClient.do(http.MethodGet, "/admin/api/session", nil), http.StatusUnauthorized)
+	login(t, admin, "assistant", "helper-password", "")
+
+	// Backup status and manual backup trigger.
+	initial := decode[adminapi.BackupStatus](t, root.do(http.MethodGet, "/admin/api/backups", nil))
+	if initial.Count != 0 || initial.MaxKept != backupsKept || initial.LatestAt != nil {
+		t.Fatalf("initial backup status: %+v", initial)
+	}
+	triggered := decode[adminapi.BackupStatus](t, root.do(http.MethodPost, "/admin/api/backups", nil))
+	if triggered.Count != 1 || triggered.LatestAt == nil {
+		t.Fatalf("after manual backup: %+v", triggered)
+	}
+}

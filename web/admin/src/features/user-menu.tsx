@@ -1,4 +1,4 @@
-import { ChevronDownIcon, LogOutIcon } from 'lucide-react'
+import { ChevronDownIcon, LogOutIcon, ShieldCheckIcon } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -15,9 +15,10 @@ import { ROLE_LABELS } from '@/lib/types'
 interface UserMenuProps {
   session: Session
   onLogout: () => void
+  onSecurity?: () => void
 }
 
-export function UserMenu({ session, onLogout }: UserMenuProps) {
+export function UserMenu({ session, onLogout, onSecurity }: UserMenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -26,12 +27,18 @@ export function UserMenu({ session, onLogout }: UserMenuProps) {
           <ChevronDownIcon className="text-muted-foreground" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
+      <DropdownMenuContent align="end" className="w-52">
         <DropdownMenuLabel className="flex items-center justify-between gap-2">
           <span className="truncate">{session.username}</span>
           <Badge variant="secondary">{ROLE_LABELS[session.role]}</Badge>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {onSecurity && (
+          <DropdownMenuItem onSelect={onSecurity}>
+            <ShieldCheckIcon />
+            个人与安全
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem onSelect={onLogout}>
           <LogOutIcon />
           退出登录

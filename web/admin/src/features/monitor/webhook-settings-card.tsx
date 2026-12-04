@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldDescription, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -18,11 +19,32 @@ import type { UpdateWebhookRequest, Webhook } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { webhookSchema, type WebhookFormInput, type WebhookFormOutput } from './schemas'
 
+const WEBHOOK_VARS = ['{{title}}', '{{message}}', '{{priority}}', '{{event}}', '{{time}}'] as const
+
+const WEBHOOK_PRESETS: { label: string; template: string }[] = [
+  {
+    label: '飞书',
+    template: JSON.stringify({ msg_type: 'text', content: { text: '{{title}}\n{{message}}\n时间：{{time}}' } }, null, 2),
+  },
+  {
+    label: '钉钉',
+    template: JSON.stringify({ msgtype: 'text', text: { content: '{{title}}\n{{message}}' } }, null, 2),
+  },
+  {
+    label: '企业微信',
+    template: JSON.stringify({ msgtype: 'text', text: { content: '{{title}}\n{{message}}' } }, null, 2),
+  },
+  {
+    label: 'Bark / Gotify',
+    template: JSON.stringify({ title: '{{title}}', body: '{{message}}', event: '{{event}}' }, null, 2),
+  },
+]
+
 function toInput(config: Webhook): WebhookFormInput {
   return {
     enabled: config.enabled,
     url: config.url,
-    contentType: config.contentType,
+    contentType: config.contentType || 'application/json',
     headers: JSON.stringify(config.headers ?? {}),
     bodyTemplate: config.bodyTemplate,
   }
@@ -37,8 +59,11 @@ export function WebhookSettingsCard() {
         <CardDescription>账号状态变化时向指定地址发送通知。</CardDescription>
       </CardHeader>
       <CardContent>
-        {data ? <WebhookForm initial={data} />
-          : <ResourceState loading={isPending} error={error} onRetry={() => refetch()} rows={4} />}
+        {data ? (
+          <WebhookForm initial={data} />
+        ) : (
+          <ResourceState loading={isPending} error={error} onRetry={() => refetch()} rows={4} />
+        )}
       </CardContent>
     </Card>
   )
@@ -62,6 +87,15 @@ function WebhookForm({ initial }: { initial: Webhook }) {
     success: 'Webhook 测试消息已发送',
   })
 
+  function applyPreset(template: string) {
+    form.setValue('bodyTemplate', template, { shouldDirty: true, shouldValidate: true })
+  }
+
+  function insertVar(variable: string) {
+    const current = form.getValues('bodyTemplate')
+    form.setValue('bodyTemplate', current ? `${current}${variable}` : variable, { shouldDirty: true })
+  }
+
   return (
     <form onSubmit={form.handleSubmit(values => save.mutate(values))} noValidate>
       <FieldGroup>
@@ -71,8 +105,18 @@ function WebhookForm({ initial }: { initial: Webhook }) {
         <FormField control={form.control} name="url" label="Webhook 地址">
           {field => <Input {...field} type="url" placeholder="https://" />}
         </FormField>
-        <FormField control={form.control} name="contentType" label="内容类型">
-          {field => <Input {...field} placeholder="application/json" />}
+        <FormField control={form.control} name="contentType" label="内容类型" description="根据目标通知服务要求选择">
+          {field => (
+            <Select value={field.value} onValueChange={field.onChange}>
+              <SelectTrigger id={field.id} aria-invalid={field['aria-invalid']} className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="application/json">application/json</SelectItem>
+                <SelectItem value="application/x-www-form-urlencoded">application/x-www-form-urlencoded</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
         </FormField>
         <FormField control={form.control} name="headers" label="请求头 JSON" description='例如 {"Authorization": "Bearer …"}'>
           {field => <Textarea {...field} rows={2} className="font-mono text-xs" spellCheck={false} />}
@@ -83,7 +127,40 @@ function WebhookForm({ initial }: { initial: Webhook }) {
           label="消息模板 JSON"
           description="留空时发送默认的 title / message / priority 字段"
         >
-          {field => <Textarea {...field} rows={3} className="font-mono text-xs" spellCheck={false} />}
+          {field => (
+            <div className="flex flex-col gap-2">
+              <Textarea {...field} rows={3} className="font-mono text-xs" spellCheck={false} />
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted-foreground">快捷模板：</span>
+                {WEBHOOK_PRESETS.map(preset => (
+                  <Button
+                    key={preset.label}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => applyPreset(preset.template)}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-1 text-xs">
+                <span className="text-muted-foreground">可用变量：</span>
+                {WEBHOOK_VARS.map(variable => (
+                  <Button
+                    key={variable}
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    className="h-5 px-1.5 font-mono text-[11px]"
+                    onClick={() => insertVar(variable)}
+                  >
+                    {variable}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </FormField>
         <Field orientation="horizontal">
           <Button type="submit" disabled={save.isPending}>

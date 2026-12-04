@@ -113,6 +113,40 @@ func (a *Admin) logout(w http.ResponseWriter, _ *http.Request, s *session) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (a *Admin) changeUsername(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.ChangeUsernameRequest
+	if decodeJSON(r, &input) != nil || input.CurrentPassword == "" || len(input.CurrentPassword) > 1024 {
+		writeError(w, http.StatusBadRequest, "请输入新用户名和当前密码")
+		return
+	}
+	if !validUsername(input.NewUsername) {
+		writeError(w, http.StatusBadRequest, "用户名格式无效")
+		return
+	}
+	if input.NewUsername == s.username {
+		writeError(w, http.StatusBadRequest, "新用户名不能与当前用户名相同")
+		return
+	}
+	if !a.reauthenticate(w, r, s, input.CurrentPassword, input.Code) {
+		return
+	}
+	oldUsername := s.username
+	u, err := a.Store.UpdateUser(r.Context(), oldUsername, func(u *store.User) error {
+		u.Username = input.NewUsername
+		return nil
+	})
+	if a.userError(w, r, err) {
+		return
+	}
+	next, err := a.sessions.replace(w, oldUsername, u.Username, u.Role)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	a.requestBackup()
+	writeJSON(w, http.StatusOK, sessionDTO(next))
+}
+
 func (a *Admin) changePassword(w http.ResponseWriter, r *http.Request, s *session) {
 	var input adminapi.ChangePasswordRequest
 	if decodeJSON(r, &input) != nil || input.CurrentPassword == "" || len(input.CurrentPassword) > 1024 {

@@ -3,6 +3,7 @@ import { useId } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -20,8 +21,9 @@ import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, segment } from '@/lib/api'
 import type { Account, UpdateAccountRequest } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
-import { accountNote, cookieText } from '@/lib/validation'
 import { platformLabel } from '@/lib/types'
+import { accountNote, cookieText } from '@/lib/validation'
+import { PLATFORM_COOKIE_GUIDES } from './platform-cookie-guide'
 
 const schema = z.object({
   note: accountNote,
@@ -50,9 +52,11 @@ export function EditAccountDialog({ account, onClose }: EditAccountDialogProps) 
     save.mutate({ note: values.note, cookie: values.cookie || undefined })
   }
 
+  const guide = PLATFORM_COOKIE_GUIDES[account.platform]
+
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
-      <DialogContent>
+      <DialogContent className="max-h-[90svh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>编辑音源账号</DialogTitle>
           <DialogDescription>
@@ -65,8 +69,17 @@ export function EditAccountDialog({ account, onClose }: EditAccountDialogProps) 
               {field => <Input {...field} />}
             </FormField>
             <FormField control={form.control} name="cookie" label="新 Cookie" description="留空则保留当前凭据；填写后服务器会先验证">
-              {field => <Input {...field} type="password" autoComplete="off" />}
+              {field => <PasswordInput {...field} autoComplete="off" />}
             </FormField>
+            <details className="bg-muted/50 rounded-md border px-3 py-2 text-xs">
+              <summary className="cursor-pointer font-medium select-none">{guide.title}</summary>
+              <ol className="text-muted-foreground mt-2 list-decimal space-y-1 pl-4">
+                {guide.steps.map(step => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+              {guide.note && <p className="text-muted-foreground mt-2">{guide.note}</p>}
+            </details>
           </FieldGroup>
         </form>
         <DialogFooter>

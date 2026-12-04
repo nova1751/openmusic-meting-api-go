@@ -5,9 +5,11 @@ import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { FormField } from '@/components/form-field'
+import { ModeToggle } from '@/components/mode-toggle'
+import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { Field, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -53,16 +55,22 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const rootError = form.formState.errors.root?.message
 
   return (
-    <main className="bg-muted flex min-h-svh flex-col items-center justify-center gap-6 p-6 md:p-10">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <div className="flex items-center gap-2 self-center font-medium">
+    <div className="bg-muted/40 relative min-h-svh">
+      <header className="absolute inset-x-0 top-0 flex h-14 items-center justify-between px-4 sm:px-6">
+        <div className="flex items-center gap-2 text-sm font-medium">
           <div className="bg-primary text-primary-foreground flex size-6 items-center justify-center rounded-md">
-            <MusicIcon className="size-4" />
+            <MusicIcon className="size-3.5" />
           </div>
-          OpenMusic
+          <span>OpenMusic</span>
         </div>
-        <Card>
+        <ModeToggle />
+      </header>
+      <main className="flex min-h-svh items-center justify-center p-4 pt-16 sm:p-6">
+        <Card className="w-full max-w-sm shadow-sm">
           <CardHeader className="text-center">
+            <div className="bg-primary/10 text-primary mx-auto mb-1 flex size-10 items-center justify-center rounded-lg">
+              <MusicIcon className="size-5" />
+            </div>
             <CardTitle className="text-xl">音乐账号管理</CardTitle>
             <CardDescription>登录管理账号以继续</CardDescription>
           </CardHeader>
@@ -79,7 +87,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   {field => <Input {...field} autoComplete="username" autoFocus />}
                 </FormField>
                 <FormField control={form.control} name="password" label="密码">
-                  {field => <Input {...field} type="password" autoComplete="current-password" />}
+                  {field => <PasswordInput {...field} autoComplete="current-password" />}
                 </FormField>
                 {needsCode && (
                   <FormField control={form.control} name="code" label="双重验证码" description="请输入验证器中的 6 位验证码">
@@ -87,7 +95,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   </FormField>
                 )}
                 <Field>
-                  <Button type="submit" disabled={login.isPending}>
+                  <Button type="submit" className="w-full" disabled={login.isPending}>
                     {login.isPending && <Spinner />}
                     登录
                   </Button>
@@ -95,8 +103,11 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               </FieldGroup>
             </form>
           </CardContent>
+          <CardFooter className="text-muted-foreground justify-center border-t pt-4 text-xs">
+            会话通过同源 HttpOnly Cookie 保护
+          </CardFooter>
         </Card>
-      </div>
-    </main>
+      </main>
+    </div>
   )
 }

@@ -21,6 +21,11 @@ describe('App', () => {
       'GET /admin/api/accounts': expired,
       'GET /admin/api/accounts/challenges': expired,
       'GET /admin/api/monitor/status': expired,
+      'GET /admin/api/monitor': expired,
+      'GET /admin/api/monitor/events': expired,
+      'GET /admin/api/tokens': expired,
+      'GET /admin/api/users': expired,
+      'GET /admin/api/profile/2fa': expired,
     })
     render(<App />)
     expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument()
@@ -35,6 +40,11 @@ describe('App', () => {
       'GET /admin/api/accounts': () => json(200, []),
       'GET /admin/api/accounts/challenges': () => json(200, []),
       'GET /admin/api/monitor/status': () => json(200, { checking: false, lastCheckAt: null, checkCount: 0, errorCount: 0 }),
+      'GET /admin/api/monitor': () => json(200, { enabled: false, interval: 60 }),
+      'GET /admin/api/monitor/events': () => json(200, []),
+      'GET /admin/api/tokens': () => json(200, []),
+      'GET /admin/api/users': () => json(200, []),
+      'GET /admin/api/profile/2fa': () => json(200, { enabled: false }),
       'DELETE /admin/api/session': () => {
         signedIn = false
         return expired()

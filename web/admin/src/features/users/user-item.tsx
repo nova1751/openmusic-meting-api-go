@@ -1,4 +1,4 @@
-import { EllipsisIcon, KeyRoundIcon, ShieldIcon, Trash2Icon, UserIcon } from 'lucide-react'
+import { EllipsisIcon, KeyRoundIcon, PencilIcon, ShieldCheckIcon, ShieldIcon, Trash2Icon, UserIcon } from 'lucide-react'
 import { useState } from 'react'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -18,16 +18,19 @@ import type { Role, UpdateUserRequest, User } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { ROLE_LABELS } from '@/lib/types'
 import { formatTime } from '@/lib/utils'
+import { RenameUserDialog } from './rename-user-dialog'
 import { ResetPasswordDialog } from './reset-password-dialog'
 
 interface UserItemProps {
   user: User
-  /** The signed-in user cannot demote or delete themselves here. */
+  /** The signed-in user cannot demote, rename-in-place or delete themselves here. */
   isSelf: boolean
+  onOpenSecurity?: () => void
 }
 
-export function UserItem({ user, isSelf }: UserItemProps) {
+export function UserItem({ user, isSelf, onOpenSecurity }: UserItemProps) {
   const confirm = useConfirm()
+  const [renaming, setRenaming] = useState(false)
   const [resetting, setResetting] = useState(false)
   const path = `/users/${segment(user.username)}`
   const nextRole: Role = user.role === 'admin' ? 'user' : 'admin'
@@ -54,7 +57,9 @@ export function UserItem({ user, isSelf }: UserItemProps) {
 
   return (
     <Item variant="outline" size="sm" role="listitem">
-      <ItemMedia variant="icon"><UserIcon /></ItemMedia>
+      <ItemMedia variant="icon">
+        <UserIcon />
+      </ItemMedia>
       <ItemContent>
         <ItemTitle className="flex-wrap">
           {user.username}
@@ -69,11 +74,27 @@ export function UserItem({ user, isSelf }: UserItemProps) {
       <ItemActions>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label={`管理 ${user.username}`} disabled={update.isPending || remove.isPending}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`管理 ${user.username}`}
+              disabled={update.isPending || remove.isPending}
+            >
               <EllipsisIcon />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {isSelf && onOpenSecurity ? (
+              <DropdownMenuItem onSelect={onOpenSecurity}>
+                <ShieldCheckIcon />
+                前往个人与安全
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled={isSelf} onSelect={() => setRenaming(true)}>
+                <PencilIcon />
+                修改用户名
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem disabled={isSelf} onSelect={() => update.mutate({ role: nextRole })}>
               <ShieldIcon />
               设为{ROLE_LABELS[nextRole]}
@@ -90,6 +111,7 @@ export function UserItem({ user, isSelf }: UserItemProps) {
           </DropdownMenuContent>
         </DropdownMenu>
       </ItemActions>
+      {renaming && <RenameUserDialog user={user} onClose={() => setRenaming(false)} />}
       {resetting && <ResetPasswordDialog user={user} onClose={() => setResetting(false)} />}
     </Item>
   )

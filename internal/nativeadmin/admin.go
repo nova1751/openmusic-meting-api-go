@@ -124,6 +124,7 @@ func (a *Admin) routes() {
 	a.handle("GET /admin/api/session", signedIn, a.currentSession)
 	a.handle("DELETE /admin/api/session", signedIn, a.logout)
 
+	a.handle("PUT /admin/api/profile/username", signedIn, a.changeUsername)
 	a.handle("PUT /admin/api/profile/password", signedIn, a.changePassword)
 	a.handle("GET /admin/api/profile/2fa", signedIn, a.twoFactorStatus)
 	a.handle("POST /admin/api/profile/2fa/setup", signedIn, a.setupTwoFactor)
@@ -163,6 +164,8 @@ func (a *Admin) routes() {
 
 	a.handle("GET /admin/api/settings", adminOnly, a.getSettings)
 	a.handle("PATCH /admin/api/settings", adminOnly, a.updateSettings)
+	a.handle("GET /admin/api/backups", adminOnly, a.getBackupStatus)
+	a.handle("POST /admin/api/backups", adminOnly, a.triggerBackup)
 
 	a.handle("GET /admin/api/monitor", adminOnly, a.getMonitor)
 	a.handle("PATCH /admin/api/monitor", adminOnly, a.updateMonitor)

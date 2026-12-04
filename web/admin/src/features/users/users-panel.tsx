@@ -8,7 +8,11 @@ import { queries } from '@/lib/queries'
 import { CreateUserCard } from './create-user-card'
 import { UserItem } from './user-item'
 
-export function UsersPanel() {
+interface UsersPanelProps {
+  onOpenSecurity?: () => void
+}
+
+export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
   const users = useQuery(queries.users())
   const session = useSession()
 
@@ -17,13 +21,18 @@ export function UsersPanel() {
       <Card>
         <CardHeader>
           <CardTitle>后台用户</CardTitle>
-          <CardDescription>管理员可管理全部设置；普通用户只能修改自己的密码和双重验证。</CardDescription>
+          <CardDescription>管理员可管理全部设置；普通用户只能修改自己的用户名、密码和双重验证。</CardDescription>
         </CardHeader>
         <CardContent>
           {users.data && users.data.length > 0 ? (
             <ItemGroup className="gap-3">
               {users.data.map(user => (
-                <UserItem key={user.username} user={user} isSelf={user.username === session?.username} />
+                <UserItem
+                  key={user.username}
+                  user={user}
+                  isSelf={user.username === session?.username}
+                  onOpenSecurity={onOpenSecurity}
+                />
               ))}
             </ItemGroup>
           ) : (

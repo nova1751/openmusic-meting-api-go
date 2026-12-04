@@ -169,6 +169,37 @@ func (st *sessionStore) revoke(username string, keep *session) {
 	}
 }
 
+// replace revokes every session of oldUsername and issues a fresh session for
+// newUsername in one atomic step so session.username stays immutable.
+func (st *sessionStore) replace(w http.ResponseWriter, oldUsername, newUsername, role string) (*session, error) {
+	token, err := randomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	csrf, err := randomToken(32)
+	if err != nil {
+		return nil, err
+	}
+	next := &session{key: sha256.Sum256([]byte(token)), username: newUsername, role: role, csrf: csrf, expires: time.Now().Add(sessionLifetime)}
+	st.mu.Lock()
+	var ended []*session
+	now := time.Now()
+	for key, other := range st.byKey {
+		if other.username == oldUsername || now.After(other.expires) {
+			delete(st.byKey, key)
+			ended = append(ended, other)
+		}
+	}
+	st.byKey[next.key] = next
+	st.mu.Unlock()
+	for _, other := range ended {
+		other.close()
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/admin", MaxAge: int(sessionLifetime.Seconds()),
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	return next, nil
+}
+
 func (st *sessionStore) all() []*session {
 	st.mu.Lock()
 	defer st.mu.Unlock()

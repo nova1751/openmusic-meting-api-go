@@ -80,7 +80,10 @@ export function SettingsForm({ initial }: { initial: Settings }) {
           control={form.control}
           name="adminPath"
           label="管理页面路径"
-          description={note('adminPath', '修改后需通过新路径打开本页面；接口地址不变')}
+          description={note(
+            'adminPath',
+            '修改后需通过新路径打开本页面；如使用 Nginx/Caddy 反代，请先同步放行新路径，接口地址不变',
+          )}
         >
           {field => <Input {...field} placeholder="admin" disabled={locked('adminPath')} />}
         </FormField>

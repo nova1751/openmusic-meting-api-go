@@ -2,6 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import type {
   Account,
+  BackupStatus,
   Monitor,
   MonitorEvent,
   MonitorStatus,
@@ -23,6 +24,7 @@ export const keys = {
   challenges: ['accounts', 'challenges'] as const,
   tokens: ['tokens'] as const,
   settings: ['settings'] as const,
+  backups: ['backups'] as const,
   monitor: ['monitor'] as const,
   monitorStatus: ['monitor', 'status'] as const,
   monitorEvents: ['monitor', 'events'] as const,
@@ -52,6 +54,7 @@ export const queries = {
   }),
   tokens: () => queryOptions({ queryKey: keys.tokens, queryFn: () => api.get<Token[]>('/tokens') }),
   settings: () => queryOptions({ queryKey: keys.settings, queryFn: () => api.get<Settings>('/settings') }),
+  backups: () => queryOptions({ queryKey: keys.backups, queryFn: () => api.get<BackupStatus>('/backups') }),
   monitor: () => queryOptions({ queryKey: keys.monitor, queryFn: () => api.get<Monitor>('/monitor') }),
   monitorStatus: () => queryOptions({
     queryKey: keys.monitorStatus,

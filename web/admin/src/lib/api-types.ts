@@ -46,6 +46,11 @@ export interface LoginResponse {
   require2FA: boolean;
   session: Session | null;
 }
+export interface ChangeUsernameRequest {
+  newUsername: string;
+  currentPassword: string;
+  code?: string;
+}
 export interface ChangePasswordRequest {
   currentPassword: string;
   newPassword: string;
@@ -78,6 +83,7 @@ export interface CreateUserRequest {
   role: Role;
 }
 export interface UpdateUserRequest {
+  username?: string;
   role?: Role;
   password?: string;
 }
@@ -248,4 +254,10 @@ export interface UpdateWebhookRequest {
   contentType?: string;
   headers?: { [key: string]: string};
   bodyTemplate?: string;
+}
+export interface BackupStatus {
+  count: number /* int */;
+  maxKept: number /* int */;
+  latestAt: number | null;
+  keyInDir: boolean;
 }

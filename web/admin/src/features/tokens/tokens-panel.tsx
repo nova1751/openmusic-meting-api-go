@@ -34,14 +34,14 @@ export function TokensPanel() {
     <Card>
       <CardHeader>
         <CardTitle>API Token</CardTitle>
-        <CardDescription>用于调用受保护的接口。Token 只在创建时显示一次。</CardDescription>
+        <CardDescription>用于服务端或脚本调用受保护的音乐接口。Token 只在创建时显示一次。</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         <form onSubmit={form.handleSubmit(values => create.mutate(values))} noValidate>
           <FormField control={form.control} name="name" label="新建 Token">
             {field => (
               <InputGroup>
-                <InputGroupInput {...field} placeholder="Token 名称，例如：博客播放器" />
+                <InputGroupInput {...field} placeholder="Token 名称，例如：OpenMusic 主站" />
                 <InputGroupAddon align="inline-end">
                   <InputGroupButton type="submit" variant="default" disabled={create.isPending}>
                     {create.isPending ? <Spinner /> : <PlusIcon />}
@@ -55,7 +55,9 @@ export function TokensPanel() {
         {secret && <CreatedToken token={secret} onDismiss={() => setSecret('')} />}
         {tokens.data && tokens.data.length > 0 ? (
           <ItemGroup className="gap-3">
-            {tokens.data.map(token => <TokenItem key={token.id} token={token} />)}
+            {tokens.data.map(token => (
+              <TokenItem key={token.id} token={token} />
+            ))}
           </ItemGroup>
         ) : (
           <ResourceState
@@ -65,6 +67,20 @@ export function TokensPanel() {
             empty={{ icon: KeyRoundIcon, title: '暂无 Token', description: '创建 Token 后即可调用受保护的接口。' }}
           />
         )}
+        <details className="bg-muted/50 rounded-md border px-3 py-2 text-xs">
+          <summary className="cursor-pointer font-medium select-none">接口调用说明</summary>
+          <div className="text-muted-foreground mt-2 space-y-1.5">
+            <p>
+              调用 <code className="text-foreground">/api</code> 需携带请求头{' '}
+              <code className="text-foreground">Authorization: Bearer &lt;token&gt;</code>。
+            </p>
+            <p>
+              开启 OpenMusic 签名时，还需附带 <code className="text-foreground">X-OpenMusic-Assertion</code> 与{' '}
+              <code className="text-foreground">X-OpenMusic-Signature</code>。
+            </p>
+            <p>请勿将 API Token 暴露在浏览器前端代码中，仅在服务端或私有站点网关中使用。</p>
+          </div>
+        </details>
       </CardContent>
     </Card>
   )

@@ -75,14 +75,25 @@ func (a *Admin) createUser(w http.ResponseWriter, r *http.Request, s *session) {
 	writeJSON(w, http.StatusCreated, userDTO(u))
 }
 
-// updateUser changes a role or resets a password. Every session of that user
-// ends so the change applies immediately.
+// updateUser renames a user, changes a role or resets a password. Every
+// session of that user ends so the change applies immediately.
 func (a *Admin) updateUser(w http.ResponseWriter, r *http.Request, s *session) {
 	var input adminapi.UpdateUserRequest
-	if decodeJSON(r, &input) != nil || input.Role == nil && input.Password == nil ||
+	if decodeJSON(r, &input) != nil || input.Username == nil && input.Role == nil && input.Password == nil ||
 		input.Role != nil && !validRole(*input.Role) {
-		writeError(w, http.StatusBadRequest, "请提供有效的角色或密码")
+		writeError(w, http.StatusBadRequest, "请提供有效的用户名、角色或密码")
 		return
+	}
+	username := r.PathValue("username")
+	if input.Username != nil {
+		if !validUsername(*input.Username) {
+			writeError(w, http.StatusBadRequest, "用户名格式无效")
+			return
+		}
+		if username == s.username && *input.Username != username {
+			writeError(w, http.StatusBadRequest, "请前往「个人与安全」修改当前账号的用户名")
+			return
+		}
 	}
 	var hash string
 	if input.Password != nil {
@@ -96,8 +107,10 @@ func (a *Admin) updateUser(w http.ResponseWriter, r *http.Request, s *session) {
 			return
 		}
 	}
-	username := r.PathValue("username")
 	u, err := a.Store.UpdateUser(r.Context(), username, func(u *store.User) error {
+		if input.Username != nil {
+			u.Username = *input.Username
+		}
 		if input.Role != nil {
 			u.Role = string(*input.Role)
 		}
@@ -109,10 +122,10 @@ func (a *Admin) updateUser(w http.ResponseWriter, r *http.Request, s *session) {
 	if a.userError(w, r, err) {
 		return
 	}
-	// Resetting your own password keeps this session; a role change always
-	// ends it because the session carries the role.
+	// Resetting your own password keeps this session; a role or username change
+	// ends it because the session carries those fields.
 	var keep *session
-	if username == s.username && input.Role == nil {
+	if username == s.username && input.Role == nil && input.Username == nil {
 		keep = s
 	}
 	a.sessions.revoke(username, keep)
