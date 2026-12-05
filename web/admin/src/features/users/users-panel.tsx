@@ -24,7 +24,7 @@ export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
       <PageHeader title="后台用户" description="管理员可管理全部设置；普通用户只能修改自己的用户名、密码和双重验证。" />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <div>
+        <div className="min-w-0">
           {users.data && users.data.length > 0 ? (
             isMobile ? (
               <ItemGroup className="gap-3">

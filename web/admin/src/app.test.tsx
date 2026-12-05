@@ -93,5 +93,13 @@ describe('App', () => {
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     expect(await screen.findByRole('heading', { name: '系统设置' })).toBeInTheDocument()
     expect(document.title).toBe('系统设置 · 音乐账号管理')
+
+    // Single <main> landmark and non-intercepting collapsed sidebar group labels.
+    expect(document.querySelectorAll('main')).toHaveLength(1)
+    const groupLabels = [...document.querySelectorAll('[data-sidebar="group-label"]')]
+    expect(groupLabels.length).toBeGreaterThan(0)
+    for (const label of groupLabels) {
+      expect(label.className).toContain('group-data-[collapsible=icon]:pointer-events-none')
+    }
   })
 })

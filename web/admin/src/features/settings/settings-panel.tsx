@@ -12,7 +12,7 @@ export function SettingsPanel() {
     <div className="flex flex-col gap-6">
       <PageHeader title="系统设置" description="配置签名校验、外置服务与本地加密备份。" />
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>服务参数</CardTitle>
             <CardDescription>保存在服务器数据库中，立即生效。由环境变量固定的项目无法在此修改。</CardDescription>

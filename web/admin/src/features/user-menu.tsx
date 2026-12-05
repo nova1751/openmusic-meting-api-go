@@ -34,6 +34,7 @@ export function UserMenu({ session, onLogout, onSecurity }: UserMenuProps) {
             <SidebarMenuButton
               size="lg"
               aria-label={session.username}
+              title={session.username}
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
               <Avatar className="size-8 rounded-lg">

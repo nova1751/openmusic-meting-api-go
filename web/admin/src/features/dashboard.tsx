@@ -40,6 +40,7 @@ import {
   SidebarProvider,
   SidebarRail,
   SidebarTrigger,
+  useSidebar,
 } from '@/components/ui/sidebar'
 import { AccountsPanel } from '@/features/accounts/accounts-panel'
 import { MonitorPanel } from '@/features/monitor/monitor-panel'
@@ -119,9 +120,18 @@ interface DashboardProps {
   onLogout: () => void
 }
 
-export function Dashboard({ session, onLogout }: DashboardProps) {
+export function Dashboard(props: DashboardProps) {
+  return (
+    <SidebarProvider defaultOpen={readSidebarDefaultOpen()}>
+      <DashboardShell {...props} />
+    </SidebarProvider>
+  )
+}
+
+function DashboardShell({ session, onLogout }: DashboardProps) {
   const isAdmin = session.role === 'admin'
   const queryClient = useQueryClient()
+  const { setOpenMobile } = useSidebar()
   const [section, setSection] = useState<NavSection>(() => hashSection(isAdmin))
 
   const overview = useQuery({ ...queries.overview(queryClient), enabled: isAdmin })
@@ -158,6 +168,7 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
   }, [isAdmin])
 
   function navigate(next: NavSection) {
+    setOpenMobile(false)
     if (!isAdmin) return
     setSection(next)
     const targetHash = `#${next}`
@@ -186,7 +197,7 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
   }
 
   return (
-    <SidebarProvider defaultOpen={readSidebarDefaultOpen()}>
+    <>
       {ready && <MonitorCompletionWatcher />}
       <Sidebar collapsible="icon" variant="inset">
         <SidebarHeader>
@@ -207,8 +218,10 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
 
         <SidebarContent>
           {groups.map(group => (
-            <SidebarGroup key={group.title}>
-              <SidebarGroupLabel>{group.title}</SidebarGroupLabel>
+            <SidebarGroup key={group.title} className="group-data-[collapsible=icon]:py-1">
+              <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:select-none">
+                {group.title}
+              </SidebarGroupLabel>
               <SidebarGroupContent>
                 <SidebarMenu>
                   {group.items.map(({ value, label, icon: Icon }) => {
@@ -251,10 +264,10 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
         <SidebarFooter>
           <UserMenu session={session} onLogout={onLogout} onSecurity={() => navigate('security')} />
         </SidebarFooter>
-        <SidebarRail />
+        <SidebarRail aria-label="展开或收起侧边栏" title="展开或收起侧边栏" />
       </Sidebar>
 
-      <SidebarInset>
+      <SidebarInset className="min-w-0">
         <header className="bg-background/95 supports-[backdrop-filter]:bg-background/60 sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b px-4 backdrop-blur md:rounded-t-xl">
           <SidebarTrigger className="-ml-1" aria-label="切换导航栏" />
           <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
@@ -282,7 +295,7 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
           </div>
         </header>
 
-        <main className="flex flex-1 flex-col gap-6 p-4 md:p-6">
+        <div className="flex flex-1 flex-col gap-6 p-4 md:p-6">
           <ErrorBoundary resetKey={activeSection}>
             {isAdmin && overview.isPending ? (
               <PanelSkeleton />
@@ -294,8 +307,8 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
               renderSection()
             )}
           </ErrorBoundary>
-        </main>
+        </div>
       </SidebarInset>
-    </SidebarProvider>
+    </>
   )
 }

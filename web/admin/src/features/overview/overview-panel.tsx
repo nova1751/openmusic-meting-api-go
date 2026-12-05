@@ -227,7 +227,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
       </div>
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+        <Card className="min-w-0 lg:col-span-2">
           <CardHeader>
             <CardTitle>最近监测动态</CardTitle>
             <CardDescription>上次检查：{formatTime(monitorStatus.data?.lastCheckAt)}</CardDescription>
