@@ -165,3 +165,37 @@ func TestLargeJSONResponseUsesGzipWhenAccepted(t *testing.T) {
 		t.Fatalf("decoded items: len=%d err=%v", len(got), err)
 	}
 }
+
+func TestLoudnessCacheAvoidsDuplicateProbes(t *testing.T) {
+	probes := 0
+	loudnessSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"loudness":{"gain":-4.25,"peak":0.92}}`)
+	}))
+	defer loudnessSrv.Close()
+
+	cfg := options(func(_ context.Context, req music.Request) (music.Result, error) {
+		return music.Result{Link: music.Link{URL: "https://media.example/track.mp3"}}, nil
+	})
+	cfg.Sources["netease"] = Source{
+		Provider: cfg.Sources["netease"].Provider,
+		Accounts: music.NewAccountPool([]music.Account{{Cookie: "MUSIC_U=test", Membership: music.VIP}}),
+	}
+	cfg.LoudnessURL = func() string { return loudnessSrv.URL }
+	cfg.LoudnessClient = loudnessSrv.Client()
+	app := New(cfg)
+
+	for i := range 2 {
+		res := request(t, app, http.MethodGet, "/api?type=url&id=999", "", true)
+		if res.Code != http.StatusOK {
+			t.Fatalf("call %d: status=%d body=%s", i, res.Code, res.Body.String())
+		}
+		if !strings.Contains(res.Body.String(), `"gain":-4.25`) {
+			t.Fatalf("call %d: missing loudness in %s", i, res.Body.String())
+		}
+	}
+	if probes != 1 {
+		t.Fatalf("expected 1 loudness probe across 2 requests, got %d", probes)
+	}
+}

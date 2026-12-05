@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ActivityIcon,
   KeyRoundIcon,
@@ -9,10 +9,11 @@ import {
   UsersIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { ModeToggle } from '@/components/mode-toggle'
 import { PanelSkeleton } from '@/components/panel-skeleton'
+import { ResourceState } from '@/components/resource-state'
 import { Badge } from '@/components/ui/badge'
 import {
   Breadcrumb,
@@ -40,37 +41,17 @@ import {
   SidebarRail,
   SidebarTrigger,
 } from '@/components/ui/sidebar'
+import { AccountsPanel } from '@/features/accounts/accounts-panel'
+import { MonitorPanel } from '@/features/monitor/monitor-panel'
 import { useMonitorCompletion } from '@/features/monitor/use-monitor-completion'
-import type { NavSection } from '@/features/overview/overview-panel'
+import { type NavSection, OverviewPanel } from '@/features/overview/overview-panel'
+import { SecurityPanel } from '@/features/security/security-panel'
+import { SettingsPanel } from '@/features/settings/settings-panel'
+import { TokensPanel } from '@/features/tokens/tokens-panel'
 import { UserMenu } from '@/features/user-menu'
+import { UsersPanel } from '@/features/users/users-panel'
 import type { Session } from '@/lib/api-types'
 import { queries } from '@/lib/queries'
-
-const loadOverview = () => import('@/features/overview/overview-panel')
-const loadAccounts = () => import('@/features/accounts/accounts-panel')
-const loadTokens = () => import('@/features/tokens/tokens-panel')
-const loadUsers = () => import('@/features/users/users-panel')
-const loadMonitor = () => import('@/features/monitor/monitor-panel')
-const loadSettings = () => import('@/features/settings/settings-panel')
-const loadSecurity = () => import('@/features/security/security-panel')
-
-const OverviewPanel = lazy(() => loadOverview().then(m => ({ default: m.OverviewPanel })))
-const AccountsPanel = lazy(() => loadAccounts().then(m => ({ default: m.AccountsPanel })))
-const TokensPanel = lazy(() => loadTokens().then(m => ({ default: m.TokensPanel })))
-const UsersPanel = lazy(() => loadUsers().then(m => ({ default: m.UsersPanel })))
-const MonitorPanel = lazy(() => loadMonitor().then(m => ({ default: m.MonitorPanel })))
-const SettingsPanel = lazy(() => loadSettings().then(m => ({ default: m.SettingsPanel })))
-const SecurityPanel = lazy(() => loadSecurity().then(m => ({ default: m.SecurityPanel })))
-
-const SECTION_LOADERS: Record<NavSection, () => Promise<unknown>> = {
-  overview: loadOverview,
-  accounts: loadAccounts,
-  tokens: loadTokens,
-  monitor: loadMonitor,
-  users: loadUsers,
-  settings: loadSettings,
-  security: loadSecurity,
-}
 
 interface NavItem {
   value: NavSection
@@ -140,11 +121,14 @@ interface DashboardProps {
 
 export function Dashboard({ session, onLogout }: DashboardProps) {
   const isAdmin = session.role === 'admin'
+  const queryClient = useQueryClient()
   const [section, setSection] = useState<NavSection>(() => hashSection(isAdmin))
 
-  const accounts = useQuery({ ...queries.accounts(), enabled: isAdmin })
-  const challenges = useQuery({ ...queries.challenges(), enabled: isAdmin })
-  const monitorStatus = useQuery({ ...queries.monitorStatus(), enabled: isAdmin })
+  const overview = useQuery({ ...queries.overview(queryClient), enabled: isAdmin })
+  const ready = isAdmin && overview.isSuccess
+  const accounts = useQuery({ ...queries.accounts(), enabled: ready })
+  const challenges = useQuery({ ...queries.challenges(), enabled: ready })
+  const monitorStatus = useQuery({ ...queries.monitorStatus(), enabled: ready })
 
   const activeSection: NavSection = isAdmin ? section : 'security'
   const groups = isAdmin ? ADMIN_NAV_GROUPS : USER_NAV_GROUPS
@@ -203,7 +187,7 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
 
   return (
     <SidebarProvider defaultOpen={readSidebarDefaultOpen()}>
-      {isAdmin && <MonitorCompletionWatcher />}
+      {ready && <MonitorCompletionWatcher />}
       <Sidebar collapsible="icon" variant="inset">
         <SidebarHeader>
           <SidebarMenu>
@@ -229,9 +213,6 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
                 <SidebarMenu>
                   {group.items.map(({ value, label, icon: Icon }) => {
                     const active = activeSection === value
-                    const preload = () => {
-                      void SECTION_LOADERS[value]()
-                    }
                     return (
                       <SidebarMenuItem key={value}>
                         <SidebarMenuButton
@@ -239,8 +220,6 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
                           tooltip={label}
                           aria-current={active ? 'page' : undefined}
                           onClick={() => navigate(value)}
-                          onMouseEnter={preload}
-                          onFocus={preload}
                         >
                           <Icon />
                           <span>{label}</span>
@@ -305,7 +284,15 @@ export function Dashboard({ session, onLogout }: DashboardProps) {
 
         <main className="flex flex-1 flex-col gap-6 p-4 md:p-6">
           <ErrorBoundary resetKey={activeSection}>
-            <Suspense fallback={<PanelSkeleton />}>{renderSection()}</Suspense>
+            {isAdmin && overview.isPending ? (
+              <PanelSkeleton />
+            ) : isAdmin && overview.isError && !overview.data ? (
+              <div className="bg-card rounded-lg border p-6">
+                <ResourceState loading={false} error={overview.error} onRetry={() => overview.refetch()} />
+              </div>
+            ) : (
+              renderSection()
+            )}
           </ErrorBoundary>
         </main>
       </SidebarInset>

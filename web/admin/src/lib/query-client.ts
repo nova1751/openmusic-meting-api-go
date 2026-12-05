@@ -13,6 +13,7 @@ export function createQueryClient() {
     defaultOptions: {
       queries: {
         staleTime: 30_000,
+        refetchOnWindowFocus: false,
         retry: (failures, error) => failures < 1 && shouldRetry(error),
       },
     },

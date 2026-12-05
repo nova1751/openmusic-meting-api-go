@@ -46,9 +46,12 @@ type Options struct {
 	Logger     *slog.Logger
 }
 
-type Server struct{ Options }
+type Server struct {
+	Options
+	loudness loudnessCache
+}
 
-func New(options Options) *Server { return &Server{options} }
+func New(options Options) *Server { return &Server{Options: options} }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
@@ -127,7 +130,8 @@ func (s *Server) programmatic(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	r = r.WithContext(ctx)
 	var body []byte
-	if !s.Verifier.Preflight(r) {
+	pre := s.Verifier.CheckPreflight(r)
+	if !pre.OK() {
 		authError(w, auth.Required)
 		return
 	}
@@ -147,7 +151,7 @@ func (s *Server) programmatic(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if code := s.Verifier.Verify(r, body); code != "" {
+	if code := s.Verifier.VerifyPreflight(r, body, pre); code != "" {
 		authError(w, code)
 		return
 	}

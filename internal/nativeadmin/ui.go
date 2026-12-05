@@ -29,6 +29,10 @@ var (
 	defaultUIFiles     = mustSub(embeddedUI, "ui/dist")
 	uiFiles            = defaultUIFiles
 	embeddedGzipAssets sync.Map
+	embeddedPageOnce   sync.Once
+	embeddedPageParts  [][]byte
+	embeddedPageStatic int
+	embeddedPageErr    error
 )
 
 func mustSub(fsys fs.FS, dir string) fs.FS {
@@ -55,8 +59,35 @@ func servePage(w http.ResponseWriter) {
 	servePageRequest(w, nil)
 }
 
+func loadPageTemplate() ([][]byte, int, error) {
+	if uiFiles == defaultUIFiles {
+		embeddedPageOnce.Do(func() {
+			raw, err := fs.ReadFile(defaultUIFiles, "index.html")
+			if err != nil {
+				embeddedPageErr = err
+				return
+			}
+			embeddedPageParts = bytes.Split(raw, []byte(noncePlaceholder))
+			for _, part := range embeddedPageParts {
+				embeddedPageStatic += len(part)
+			}
+		})
+		return embeddedPageParts, embeddedPageStatic, embeddedPageErr
+	}
+	raw, err := fs.ReadFile(uiFiles, "index.html")
+	if err != nil {
+		return nil, 0, err
+	}
+	parts := bytes.Split(raw, []byte(noncePlaceholder))
+	staticLen := 0
+	for _, part := range parts {
+		staticLen += len(part)
+	}
+	return parts, staticLen, nil
+}
+
 func servePageRequest(w http.ResponseWriter, r *http.Request) {
-	page, err := fs.ReadFile(uiFiles, "index.html")
+	parts, staticLen, err := loadPageTemplate()
 	if err != nil {
 		http.Error(w, "admin UI is not built: run `pnpm run build` in web/admin, or use `pnpm dev` there during development",
 			http.StatusServiceUnavailable)
@@ -67,13 +98,19 @@ func servePageRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nonce unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	page = bytes.ReplaceAll(page, []byte(noncePlaceholder), []byte(nonce))
+	nonceBytes := []byte(nonce)
+	totalLen := staticLen + max(len(parts)-1, 0)*len(nonceBytes)
 	w.Header().Set("Content-Security-Policy", strings.ReplaceAll(pagePolicy, "%[1]s", nonce))
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(page)))
+	w.Header().Set("Content-Length", strconv.Itoa(totalLen))
 	w.WriteHeader(http.StatusOK)
 	if r == nil || r.Method != http.MethodHead {
-		_, _ = w.Write(page)
+		for i, part := range parts {
+			if i > 0 {
+				_, _ = w.Write(nonceBytes)
+			}
+			_, _ = w.Write(part)
+		}
 	}
 }
 

@@ -63,5 +63,8 @@ describe('AccountsPanel', () => {
     await user.type(screen.getByLabelText('搜索账号'), '备用')
     expect(screen.getByText('备用云音乐')).toBeInTheDocument()
     expect(screen.queryByText('QQ测试号')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '清除搜索' }))
+    expect(screen.getByText('QQ测试号')).toBeInTheDocument()
   })
 })

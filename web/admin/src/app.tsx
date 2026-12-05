@@ -12,10 +12,10 @@ import { api, ApiError, setCsrfToken, setUnauthorizedHandler } from '@/lib/api'
 import type { Session } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { createQueryClient } from '@/lib/query-client'
+import { LoginPage } from '@/features/auth/login-page'
 
 const SESSION_EXPIRED_TOAST = 'session-expired'
 
-const LoginPage = lazy(() => import('@/features/auth/login-page').then(module => ({ default: module.LoginPage })))
 const Dashboard = lazy(() => import('@/features/dashboard').then(module => ({ default: module.Dashboard })))
 
 export function App() {

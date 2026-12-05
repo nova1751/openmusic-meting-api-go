@@ -375,3 +375,49 @@ func TestConcurrentBackupsAndParallelMonitorChecks(t *testing.T) {
 		t.Fatalf("parallel check did not complete concurrently: %v", err)
 	}
 }
+
+func TestOverviewEndpointAggregatesDashboardState(t *testing.T) {
+	admin, db := newTestAdmin(t)
+	// Unauthenticated request is rejected.
+	unauth := httptest.NewRecorder()
+	admin.ServeHTTP(unauth, httptest.NewRequest(http.MethodGet, origin+"/admin/api/overview", nil))
+	expect(t, unauth, http.StatusUnauthorized)
+
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts", adminapi.CreateAccountRequest{
+		Platform: "kugou", Cookie: "token=ov-1; userid=101", Note: "overview-test",
+	}), http.StatusCreated)
+	expect(t, root.do(http.MethodPost, "/admin/api/tokens", adminapi.CreateTokenRequest{Name: "overview-tok"}), http.StatusCreated)
+	expect(t, root.do(http.MethodPost, "/admin/api/users", adminapi.CreateUserRequest{
+		Username: "viewer", Password: "viewer-password", Role: adminapi.RoleUser,
+	}), http.StatusCreated)
+	if err := db.AddMonitorEvent(context.Background(), store.MonitorEvent{
+		Type: "check_complete", Note: "overview event",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-admin users cannot access /admin/api/overview.
+	viewer := login(t, admin, "viewer", "viewer-password", "")
+	expect(t, viewer.do(http.MethodGet, "/admin/api/overview", nil), http.StatusForbidden)
+
+	// Admin receives all 8 dashboard sections in one round-trip.
+	res := root.do(http.MethodGet, "/admin/api/overview", nil)
+	expect(t, res, http.StatusOK)
+	ov := decode[adminapi.OverviewResponse](t, res)
+	if len(ov.Accounts) != 1 || ov.Accounts[0].Note != "overview-test" {
+		t.Fatalf("accounts: %+v", ov.Accounts)
+	}
+	if len(ov.Tokens) != 1 || ov.Tokens[0].Name != "overview-tok" {
+		t.Fatalf("tokens: %+v", ov.Tokens)
+	}
+	if len(ov.Users) != 2 {
+		t.Fatalf("users: %+v", ov.Users)
+	}
+	if len(ov.MonitorEvents) != 1 || ov.MonitorEvents[0].Note != "overview event" {
+		t.Fatalf("monitor events: %+v", ov.MonitorEvents)
+	}
+	if ov.Challenges == nil || ov.TwoFactor.Enabled {
+		t.Fatalf("challenges/2fa: %+v %+v", ov.Challenges, ov.TwoFactor)
+	}
+}

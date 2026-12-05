@@ -125,6 +125,7 @@ func (a *Admin) routes() {
 	a.handle("POST /admin/api/session", public, a.login)
 	a.handle("GET /admin/api/session", signedIn, a.currentSession)
 	a.handle("DELETE /admin/api/session", signedIn, a.logout)
+	a.handle("GET /admin/api/overview", adminOnly, a.overview)
 
 	a.handle("PUT /admin/api/profile/username", signedIn, a.changeUsername)
 	a.handle("PUT /admin/api/profile/password", signedIn, a.changePassword)

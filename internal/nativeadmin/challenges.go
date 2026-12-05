@@ -7,26 +7,20 @@ import (
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
 
-// listChallenges reports QQ Music accounts whose playback is blocked until
-// the official verification page is completed.
-func (a *Admin) listChallenges(w http.ResponseWriter, r *http.Request, _ *session) {
+func (a *Admin) challengesFor(ctx context.Context, accounts []store.Account) []adminapi.TencentChallenge {
 	out := []adminapi.TencentChallenge{}
 	if a.Tencent == nil {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	accounts, err := a.Store.Accounts(r.Context())
-	if a.storeError(w, r, err, "") {
-		return
+		return out
 	}
 	for _, account := range accounts {
 		if account.Platform != "tencent" {
 			continue
 		}
-		_, cookie, err := a.Store.Credential(r.Context(), account.ID)
+		_, cookie, err := a.Store.Credential(ctx, account.ID)
 		if err != nil {
 			continue
 		}
@@ -35,7 +29,21 @@ func (a *Admin) listChallenges(w http.ResponseWriter, r *http.Request, _ *sessio
 				SongMID: pending.SongMID, ExpiresAt: pending.Expires.UnixMilli()})
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
+}
+
+// listChallenges reports QQ Music accounts whose playback is blocked until
+// the official verification page is completed.
+func (a *Admin) listChallenges(w http.ResponseWriter, r *http.Request, _ *session) {
+	if a.Tencent == nil {
+		writeJSON(w, http.StatusOK, []adminapi.TencentChallenge{})
+		return
+	}
+	accounts, err := a.Store.Accounts(r.Context())
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, a.challengesFor(r.Context(), accounts))
 }
 
 // pendingChallenge loads a QQ account with an open challenge or writes an error.

@@ -261,3 +261,16 @@ export interface BackupStatus {
   latestAt: number | null;
   keyInDir: boolean;
 }
+/**
+ * Overview aggregates the admin dashboard bootstrap payload into one round-trip.
+ */
+export interface OverviewResponse {
+  accounts: Account[];
+  challenges: TencentChallenge[];
+  monitor: Monitor;
+  monitorStatus: MonitorStatus;
+  monitorEvents: MonitorEvent[];
+  tokens: Token[];
+  users: User[];
+  twoFactor: TwoFactorStatus;
+}

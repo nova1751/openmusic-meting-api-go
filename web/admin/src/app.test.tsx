@@ -6,6 +6,16 @@ import { App } from '@/app'
 import { json, stubFetch } from '@/test/utils'
 
 const SESSION = { username: 'root', role: 'admin', csrf: 'csrf-1' }
+const EMPTY_OVERVIEW = {
+  accounts: [],
+  challenges: [],
+  monitor: { enabled: false, interval: 60 },
+  monitorStatus: { checking: false, lastCheckAt: null, checkCount: 0, errorCount: 0 },
+  monitorEvents: [],
+  tokens: [],
+  users: [],
+  twoFactor: { enabled: false },
+}
 const expired = () => json(401, { error: '请先登录' })
 
 afterEach(() => {
@@ -15,17 +25,10 @@ afterEach(() => {
 })
 
 describe('App', () => {
-  it('signs out once with a single toast when several requests find the session expired', async () => {
+  it('signs out once with a single toast when bootstrap finds the session expired', async () => {
     stubFetch({
       'GET /admin/api/session': () => json(200, SESSION),
-      'GET /admin/api/accounts': expired,
-      'GET /admin/api/accounts/challenges': expired,
-      'GET /admin/api/monitor/status': expired,
-      'GET /admin/api/monitor': expired,
-      'GET /admin/api/monitor/events': expired,
-      'GET /admin/api/tokens': expired,
-      'GET /admin/api/users': expired,
-      'GET /admin/api/profile/2fa': expired,
+      'GET /admin/api/overview': expired,
     })
     render(<App />)
     expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument()
@@ -37,14 +40,7 @@ describe('App', () => {
     let signedIn = true
     stubFetch({
       'GET /admin/api/session': () => (signedIn ? json(200, SESSION) : expired()),
-      'GET /admin/api/accounts': () => json(200, []),
-      'GET /admin/api/accounts/challenges': () => json(200, []),
-      'GET /admin/api/monitor/status': () => json(200, { checking: false, lastCheckAt: null, checkCount: 0, errorCount: 0 }),
-      'GET /admin/api/monitor': () => json(200, { enabled: false, interval: 60 }),
-      'GET /admin/api/monitor/events': () => json(200, []),
-      'GET /admin/api/tokens': () => json(200, []),
-      'GET /admin/api/users': () => json(200, []),
-      'GET /admin/api/profile/2fa': () => json(200, { enabled: false }),
+      'GET /admin/api/overview': () => json(200, EMPTY_OVERVIEW),
       'DELETE /admin/api/session': () => {
         signedIn = false
         return expired()
@@ -59,18 +55,11 @@ describe('App', () => {
     expect(screen.queryByText('登录已过期，请重新登录')).not.toBeInTheDocument()
   })
 
-  it('syncs sidebar navigation with browser hash history and document title', async () => {
+  it('bootstraps with one overview request and syncs sidebar navigation with hash history', async () => {
     window.location.hash = ''
-    stubFetch({
+    const { calls } = stubFetch({
       'GET /admin/api/session': () => json(200, SESSION),
-      'GET /admin/api/accounts': () => json(200, []),
-      'GET /admin/api/accounts/challenges': () => json(200, []),
-      'GET /admin/api/monitor/status': () => json(200, { checking: false, lastCheckAt: null, checkCount: 0, errorCount: 0 }),
-      'GET /admin/api/monitor': () => json(200, { enabled: false, interval: 60 }),
-      'GET /admin/api/monitor/events': () => json(200, []),
-      'GET /admin/api/tokens': () => json(200, []),
-      'GET /admin/api/users': () => json(200, []),
-      'GET /admin/api/profile/2fa': () => json(200, { enabled: false }),
+      'GET /admin/api/overview': () => json(200, EMPTY_OVERVIEW),
       'GET /admin/api/settings': () =>
         json(200, {
           adminPath: 'admin',
@@ -85,10 +74,15 @@ describe('App', () => {
     render(<App />)
     const user = userEvent.setup()
 
-    await user.click(await screen.findByRole('button', { name: 'API Token' }))
+    expect(await screen.findByRole('heading', { name: '仪表盘' })).toBeInTheDocument()
+    expect(calls()).toEqual(['GET /admin/api/session', 'GET /admin/api/overview'])
+
+    await user.click(screen.getByRole('button', { name: 'API Token' }))
     expect(await screen.findByRole('heading', { name: 'API Token' })).toBeInTheDocument()
     expect(window.location.hash).toBe('#tokens')
     expect(document.title).toBe('API Token · 音乐账号管理')
+    // Tokens panel used the hydrated overview cache without firing an extra request.
+    expect(calls()).toHaveLength(2)
 
     window.location.hash = '#settings'
     window.dispatchEvent(new HashChangeEvent('hashchange'))

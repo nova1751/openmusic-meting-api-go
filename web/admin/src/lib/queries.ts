@@ -1,4 +1,4 @@
-import { queryOptions } from '@tanstack/react-query'
+import { type QueryClient, queryOptions } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import type {
   Account,
@@ -6,6 +6,7 @@ import type {
   Monitor,
   MonitorEvent,
   MonitorStatus,
+  OverviewResponse,
   Session,
   Settings,
   TencentChallenge,
@@ -18,6 +19,7 @@ import type {
 /** Query keys; mutations invalidate by these prefixes. */
 export const keys = {
   session: ['session'] as const,
+  overview: ['overview'] as const,
   twoFactor: ['profile', '2fa'] as const,
   users: ['users'] as const,
   accounts: ['accounts'] as const,
@@ -31,12 +33,12 @@ export const keys = {
   webhook: ['webhook'] as const,
 }
 
-export const MONITOR_EVENT_LIMIT = 12
+export const MONITOR_EVENT_LIMIT = 20
 
 /** Resolves to null when signed out instead of failing. */
-async function currentSession() {
+async function currentSession({ signal }: { signal?: AbortSignal }) {
   try {
-    return await api.get<Session>('/session')
+    return await api.get<Session>('/session', { signal })
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) return null
     throw error
@@ -45,26 +47,46 @@ async function currentSession() {
 
 export const queries = {
   session: () => queryOptions({ queryKey: keys.session, queryFn: currentSession, staleTime: Infinity, retry: false }),
-  twoFactor: () => queryOptions({ queryKey: keys.twoFactor, queryFn: () => api.get<TwoFactorStatus>('/profile/2fa') }),
-  users: () => queryOptions({ queryKey: keys.users, queryFn: () => api.get<User[]>('/users') }),
-  accounts: () => queryOptions({ queryKey: keys.accounts, queryFn: () => api.get<Account[]>('/accounts') }),
+  overview: (queryClient: QueryClient) =>
+    queryOptions({
+      queryKey: keys.overview,
+      queryFn: async ({ signal }) => {
+        const data = await api.get<OverviewResponse>('/overview', { signal })
+        const updatedAt = Date.now()
+        queryClient.setQueryData(keys.accounts, data.accounts, { updatedAt })
+        queryClient.setQueryData(keys.challenges, data.challenges, { updatedAt })
+        queryClient.setQueryData(keys.monitor, data.monitor, { updatedAt })
+        queryClient.setQueryData(keys.monitorStatus, data.monitorStatus, { updatedAt })
+        queryClient.setQueryData(keys.monitorEvents, data.monitorEvents, { updatedAt })
+        queryClient.setQueryData(keys.tokens, data.tokens, { updatedAt })
+        queryClient.setQueryData(keys.users, data.users, { updatedAt })
+        queryClient.setQueryData(keys.twoFactor, data.twoFactor, { updatedAt })
+        return data
+      },
+      staleTime: Infinity,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    }),
+  twoFactor: () => queryOptions({ queryKey: keys.twoFactor, queryFn: ({ signal }) => api.get<TwoFactorStatus>('/profile/2fa', { signal }) }),
+  users: () => queryOptions({ queryKey: keys.users, queryFn: ({ signal }) => api.get<User[]>('/users', { signal }) }),
+  accounts: () => queryOptions({ queryKey: keys.accounts, queryFn: ({ signal }) => api.get<Account[]>('/accounts', { signal }) }),
   challenges: () => queryOptions({
     queryKey: keys.challenges,
-    queryFn: () => api.get<TencentChallenge[]>('/accounts/challenges'),
+    queryFn: ({ signal }) => api.get<TencentChallenge[]>('/accounts/challenges', { signal }),
   }),
-  tokens: () => queryOptions({ queryKey: keys.tokens, queryFn: () => api.get<Token[]>('/tokens') }),
-  settings: () => queryOptions({ queryKey: keys.settings, queryFn: () => api.get<Settings>('/settings') }),
-  backups: () => queryOptions({ queryKey: keys.backups, queryFn: () => api.get<BackupStatus>('/backups') }),
-  monitor: () => queryOptions({ queryKey: keys.monitor, queryFn: () => api.get<Monitor>('/monitor') }),
+  tokens: () => queryOptions({ queryKey: keys.tokens, queryFn: ({ signal }) => api.get<Token[]>('/tokens', { signal }) }),
+  settings: () => queryOptions({ queryKey: keys.settings, queryFn: ({ signal }) => api.get<Settings>('/settings', { signal }) }),
+  backups: () => queryOptions({ queryKey: keys.backups, queryFn: ({ signal }) => api.get<BackupStatus>('/backups', { signal }) }),
+  monitor: () => queryOptions({ queryKey: keys.monitor, queryFn: ({ signal }) => api.get<Monitor>('/monitor', { signal }) }),
   monitorStatus: () => queryOptions({
     queryKey: keys.monitorStatus,
-    queryFn: () => api.get<MonitorStatus>('/monitor/status'),
+    queryFn: ({ signal }) => api.get<MonitorStatus>('/monitor/status', { signal }),
     // Poll faster while a check runs so the spinner clears promptly.
     refetchInterval: query => (query.state.data?.checking ? 2000 : 30000),
   }),
   monitorEvents: () => queryOptions({
     queryKey: keys.monitorEvents,
-    queryFn: () => api.get<MonitorEvent[]>(`/monitor/events?limit=${MONITOR_EVENT_LIMIT}`),
+    queryFn: ({ signal }) => api.get<MonitorEvent[]>(`/monitor/events?limit=${MONITOR_EVENT_LIMIT}`, { signal }),
   }),
-  webhook: () => queryOptions({ queryKey: keys.webhook, queryFn: () => api.get<Webhook>('/webhook') }),
+  webhook: () => queryOptions({ queryKey: keys.webhook, queryFn: ({ signal }) => api.get<Webhook>('/webhook', { signal }) }),
 }

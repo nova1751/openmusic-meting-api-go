@@ -4,6 +4,7 @@ package sitegateway
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -38,6 +39,9 @@ type Config struct {
 
 type collectionData struct {
 	items     []map[string]any
+	rawJSON   []byte
+	gzipJSON  []byte
+	etag      string
 	permitted map[string]bool
 	expires   time.Time
 }
@@ -55,7 +59,7 @@ type Gateway struct {
 	base        *url.URL
 	origins     map[string]bool
 	collections []Collection
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	cache       map[string]collectionData
 	flights     map[string]*flight
 }
@@ -161,6 +165,14 @@ func (g *Gateway) apiURL(server, kind, id string) string {
 
 func (g *Gateway) load(ctx context.Context, c Collection) (collectionData, error) {
 	key := collectionKey(c)
+	now := time.Now()
+	g.mu.RLock()
+	if cached, ok := g.cache[key]; ok && cached.expires.After(now) {
+		g.mu.RUnlock()
+		return cached, nil
+	}
+	g.mu.RUnlock()
+
 	g.mu.Lock()
 	if cached, ok := g.cache[key]; ok && cached.expires.After(time.Now()) {
 		g.mu.Unlock()
@@ -244,7 +256,27 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 		}
 		filtered = append(filtered, track)
 	}
-	result := collectionData{items: filtered, permitted: allowed, expires: time.Now().Add(15 * time.Minute)}
+	var rawBuf bytes.Buffer
+	if err := json.NewEncoder(&rawBuf).Encode(filtered); err != nil {
+		return collectionData{}, err
+	}
+	rawJSON := rawBuf.Bytes()
+	sum := sha256.Sum256(rawJSON)
+	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	var gzipJSON []byte
+	if len(rawJSON) >= 1024 {
+		if gz, err := providerhttp.GzipBytes(rawJSON, gzip.BestCompression); err == nil && len(gz) < len(rawJSON) {
+			gzipJSON = gz
+		}
+	}
+	result := collectionData{
+		items:     filtered,
+		rawJSON:   rawJSON,
+		gzipJSON:  gzipJSON,
+		etag:      etag,
+		permitted: allowed,
+		expires:   time.Now().Add(15 * time.Minute),
+	}
 	return result, nil
 }
 
@@ -304,7 +336,28 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "Music provider unavailable", http.StatusBadGateway)
 					return
 				}
-				providerhttp.WriteJSON(w, r, http.StatusOK, data.items, 1024)
+				w.Header().Set("Cache-Control", "private, no-cache")
+				if len(data.gzipJSON) > 0 {
+					w.Header().Add("Vary", "Accept-Encoding")
+				}
+				if data.etag != "" {
+					w.Header().Set("ETag", data.etag)
+					if matchesETag(r.Header.Get("If-None-Match"), data.etag) {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+				}
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				if len(data.gzipJSON) > 0 && providerhttp.AcceptsGzip(r) {
+					w.Header().Set("Content-Encoding", "gzip")
+					w.Header().Set("Content-Length", strconv.Itoa(len(data.gzipJSON)))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(data.gzipJSON)
+					return
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(data.rawJSON)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data.rawJSON)
 				return
 			}
 		}
@@ -360,4 +413,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(response.status)
 	_, _ = fmt.Fprint(w, response.body.String())
+}
+
+func matchesETag(header, etag string) bool {
+	if header == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(header, ",") {
+		tag := strings.TrimSpace(part)
+		if tag == "*" || tag == etag || strings.TrimPrefix(tag, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }

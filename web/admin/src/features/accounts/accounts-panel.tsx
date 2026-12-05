@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { MusicIcon, RefreshCwIcon, SearchIcon } from 'lucide-react'
-import { useState } from 'react'
+import { MusicIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react'
+import { useDeferredValue, useState } from 'react'
 import { IconButton } from '@/components/icon-button'
 import { PageHeader } from '@/components/page-header'
 import { ResourceState } from '@/components/resource-state'
 import { Button } from '@/components/ui/button'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from '@/components/ui/input-group'
 import { ItemGroup } from '@/components/ui/item'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -30,6 +31,7 @@ export function AccountsPanel() {
   const [qqAccount, setQQAccount] = useState('')
   const [filter, setFilter] = useState<PlatformFilter>('all')
   const [search, setSearch] = useState('')
+  const deferredSearch = useDeferredValue(search)
   const pendingChallenges = new Set(challenges.data?.map(challenge => challenge.accountId))
 
   const openQQ = useApiMutation({
@@ -47,7 +49,7 @@ export function AccountsPanel() {
   )
 
   const list = accounts.data ?? []
-  const query = search.trim().toLowerCase()
+  const query = deferredSearch.trim().toLowerCase()
   const visible = list.filter(account => {
     if (filter !== 'all' && account.platform !== filter) return false
     if (!query) return true
@@ -81,41 +83,62 @@ export function AccountsPanel() {
 
       {list.length > 0 && (
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <Tabs value={filter} onValueChange={value => setFilter(value as PlatformFilter)}>
-            <TabsList
-              className="h-auto! flex-wrap justify-start gap-1"
-              aria-label="按平台筛选"
-            >
-              <TabsTrigger value="all" className="h-7! flex-none gap-1.5 px-2.5 text-xs">
-                全部
-                <span className="text-muted-foreground tabular-nums">{list.length}</span>
-              </TabsTrigger>
-              {PLATFORMS.map(platform => {
-                const count = list.filter(item => item.platform === platform.value).length
-                return (
-                  <TabsTrigger key={platform.value} value={platform.value} className="h-7! flex-none gap-1.5 px-2.5 text-xs">
-                    {platform.label}
-                    <span className="text-muted-foreground tabular-nums">{count}</span>
-                  </TabsTrigger>
-                )
-              })}
-            </TabsList>
-          </Tabs>
-          {list.length > 4 && (
-            <div className="w-full sm:w-60">
-              <InputGroup>
-                <InputGroupAddon>
-                  <SearchIcon />
-                </InputGroupAddon>
-                <InputGroupInput
-                  value={search}
-                  onChange={e => setSearch(e.target.value)}
-                  placeholder="搜索昵称或备注…"
-                  aria-label="搜索账号"
-                />
-              </InputGroup>
-            </div>
+          {isMobile ? (
+            <Select value={filter} onValueChange={value => setFilter(value as PlatformFilter)}>
+              <SelectTrigger className="w-full" aria-label="按平台筛选">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">全部平台 ({list.length})</SelectItem>
+                {PLATFORMS.map(platform => {
+                  const count = list.filter(item => item.platform === platform.value).length
+                  return (
+                    <SelectItem key={platform.value} value={platform.value}>
+                      {platform.label} ({count})
+                    </SelectItem>
+                  )
+                })}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Tabs value={filter} onValueChange={value => setFilter(value as PlatformFilter)}>
+              <TabsList aria-label="按平台筛选">
+                <TabsTrigger value="all" className="flex-none px-2.5">
+                  全部
+                  <span className="text-muted-foreground text-xs tabular-nums">{list.length}</span>
+                </TabsTrigger>
+                {PLATFORMS.map(platform => {
+                  const count = list.filter(item => item.platform === platform.value).length
+                  return (
+                    <TabsTrigger key={platform.value} value={platform.value} className="flex-none px-2.5">
+                      {platform.label}
+                      <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
+                    </TabsTrigger>
+                  )
+                })}
+              </TabsList>
+            </Tabs>
           )}
+          <div className="w-full sm:w-60">
+            <InputGroup>
+              <InputGroupAddon>
+                <SearchIcon />
+              </InputGroupAddon>
+              <InputGroupInput
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="搜索昵称或备注…"
+                aria-label="搜索账号"
+              />
+              {search && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton size="icon-xs" aria-label="清除搜索" onClick={() => setSearch('')}>
+                    <XIcon />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
+            </InputGroup>
+          </div>
         </div>
       )}
 

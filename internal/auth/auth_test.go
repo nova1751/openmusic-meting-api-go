@@ -101,3 +101,31 @@ func TestBearerOnly(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPreflightAvoidsDuplicateStoredTokenLookup(t *testing.T) {
+	v := New(key, false)
+	var lookups, usedCalls atomic.Int32
+	v.SetStoredTokens(func(token string) (string, bool) {
+		lookups.Add(1)
+		if token == "stored-token-value-1234567890abcdef" {
+			return "tok_1", true
+		}
+		return "", false
+	}, func(id string) {
+		if id == "tok_1" {
+			usedCalls.Add(1)
+		}
+	})
+	req := httptest.NewRequest(http.MethodGet, "/api", nil)
+	req.Header.Set("Authorization", "Bearer stored-token-value-1234567890abcdef")
+	pre := v.CheckPreflight(req)
+	if !pre.OK() {
+		t.Fatal("expected preflight to pass")
+	}
+	if code := v.VerifyPreflight(req, nil, pre); code != "" {
+		t.Fatalf("expected verify to pass, got %q", code)
+	}
+	if lookups.Load() != 1 || usedCalls.Load() != 1 {
+		t.Fatalf("expected 1 lookup and 1 usage record, got lookups=%d used=%d", lookups.Load(), usedCalls.Load())
+	}
+}

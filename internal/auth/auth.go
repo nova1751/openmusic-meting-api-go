@@ -92,27 +92,41 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-// Preflight checks the bearer and required headers before a handler reads its body.
-func (v *Verifier) Preflight(r *http.Request) bool {
-	_, ok := v.preflight(r, v.signedRequired())
-	return ok
+// PreflightResult carries the bearer check performed before reading a request
+// body so VerifyPreflight does not hash and look up the token a second time.
+type PreflightResult struct {
+	token    string
+	id       string
+	required bool
+	ok       bool
 }
 
-// preflight checks the bearer token; id names the stored token that matched.
-func (v *Verifier) preflight(r *http.Request, required bool) (id string, ok bool) {
+// OK reports whether the request passed bearer and header preflight checks.
+func (p PreflightResult) OK() bool { return p.ok }
+
+// CheckPreflight validates the bearer token and required headers once.
+func (v *Verifier) CheckPreflight(r *http.Request) PreflightResult {
+	required := v.signedRequired()
 	token := bearer(r)
 	if token == "" || len(token) > 1024 || required &&
 		(r.Header.Get("X-OpenMusic-Assertion") == "" || r.Header.Get("X-OpenMusic-Signature") == "") {
-		return "", false
+		return PreflightResult{required: required}
 	}
 	digest := sha256.Sum256([]byte(token))
 	if subtle.ConstantTimeCompare(digest[:], v.tokenHash[:]) == 1 {
-		return "", true
+		return PreflightResult{token: token, required: required, ok: true}
 	}
 	if v.storedToken != nil {
-		return v.storedToken(token)
+		if id, ok := v.storedToken(token); ok {
+			return PreflightResult{token: token, id: id, required: required, ok: true}
+		}
 	}
-	return "", false
+	return PreflightResult{required: required}
+}
+
+// Preflight checks the bearer and required headers before a handler reads its body.
+func (v *Verifier) Preflight(r *http.Request) bool {
+	return v.CheckPreflight(r).ok
 }
 
 func (v *Verifier) used(id string) {
@@ -122,13 +136,16 @@ func (v *Verifier) used(id string) {
 }
 
 func (v *Verifier) Verify(r *http.Request, body []byte) string {
-	required := v.signedRequired()
-	id, ok := v.preflight(r, required)
-	if !ok {
+	return v.VerifyPreflight(r, body, v.CheckPreflight(r))
+}
+
+// VerifyPreflight completes signature and replay verification using a prior CheckPreflight.
+func (v *Verifier) VerifyPreflight(r *http.Request, body []byte, pre PreflightResult) string {
+	if !pre.ok {
 		return Required
 	}
-	if !required {
-		v.used(id)
+	if !pre.required {
+		v.used(pre.id)
 		return ""
 	}
 	encoded := r.Header.Get("X-OpenMusic-Assertion")
@@ -163,7 +180,7 @@ func (v *Verifier) Verify(r *http.Request, body []byte) string {
 		target += "?" + r.URL.RawQuery
 	}
 	digest := sha256.Sum256(body)
-	token := bearer(r)
+	token := pre.token
 	mac := hmac.New(sha256.New, []byte(token))
 	mac.Write([]byte(strings.Join([]string{
 		encoded, strings.ToUpper(r.Method), target, hex.EncodeToString(digest[:]),
@@ -196,6 +213,6 @@ func (v *Verifier) Verify(r *http.Request, body []byte) string {
 	}
 	v.seen[key] = struct{}{}
 	v.order.PushBack(entry{key: key, expires: now.Add(window * 2)})
-	v.used(id)
+	v.used(pre.id)
 	return ""
 }

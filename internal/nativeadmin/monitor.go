@@ -270,11 +270,20 @@ func (a *Admin) updateMonitor(w http.ResponseWriter, r *http.Request, _ *session
 	writeJSON(w, http.StatusOK, adminapi.Monitor{Enabled: v.MonitorEnabled, Interval: v.MonitorInterval})
 }
 
-func (a *Admin) monitorStatus(w http.ResponseWriter, _ *http.Request, _ *session) {
+func monitorEventDTO(e store.MonitorEvent) adminapi.MonitorEvent {
+	return adminapi.MonitorEvent{ID: e.ID, At: e.At, Type: e.Type, AccountID: e.AccountID,
+		Platform: adminapi.Platform(e.Platform), Note: e.Note, Success: e.Success, TotalChecked: e.TotalChecked, Errors: e.Errors}
+}
+
+func (a *Admin) currentMonitorStatus() adminapi.MonitorStatus {
 	a.monitor.mu.Lock()
 	defer a.monitor.mu.Unlock()
-	writeJSON(w, http.StatusOK, adminapi.MonitorStatus{Checking: a.monitor.checking, LastCheckAt: a.monitor.last,
-		CheckCount: a.monitor.checks, ErrorCount: a.monitor.errors})
+	return adminapi.MonitorStatus{Checking: a.monitor.checking, LastCheckAt: a.monitor.last,
+		CheckCount: a.monitor.checks, ErrorCount: a.monitor.errors}
+}
+
+func (a *Admin) monitorStatus(w http.ResponseWriter, _ *http.Request, _ *session) {
+	writeJSON(w, http.StatusOK, a.currentMonitorStatus())
 }
 
 // checkNow starts a check of every account and returns at once; the UI
@@ -304,8 +313,7 @@ func (a *Admin) monitorEvents(w http.ResponseWriter, r *http.Request, _ *session
 	}
 	out := make([]adminapi.MonitorEvent, len(events))
 	for i, e := range events {
-		out[i] = adminapi.MonitorEvent{ID: e.ID, At: e.At, Type: e.Type, AccountID: e.AccountID,
-			Platform: adminapi.Platform(e.Platform), Note: e.Note, Success: e.Success, TotalChecked: e.TotalChecked, Errors: e.Errors}
+		out[i] = monitorEventDTO(e)
 	}
 	writeJSON(w, http.StatusOK, out)
 }

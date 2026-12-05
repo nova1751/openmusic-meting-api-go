@@ -60,6 +60,29 @@ describe('api client', () => {
     await expect(api.get('/session')).rejects.toThrow('请求失败（HTTP 405）')
   })
 
+  it('maps proxy 429 and 503 HTML errors to clear messages', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<html>429</html>', { status: 429 }))
+    await expect(api.get('/overview')).rejects.toThrow('请求过于频繁，请稍后再试')
+    fetchMock.mockResolvedValueOnce(new Response('<html>503</html>', { status: 503 }))
+    await expect(api.get('/overview')).rejects.toThrow('服务暂时不可用，请稍后再试')
+  })
+
+  it('propagates caller AbortSignal cancellation and wraps request timeouts', async () => {
+    const controller = new AbortController()
+    controller.abort(new DOMException('cancelled', 'AbortError'))
+    await expect(api.get('/overview', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' })
+
+    fetchMock.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('timed out', 'AbortError')))
+        }),
+    )
+    const error = await api.get('/overview', { timeoutMs: 15 }).catch((cause: unknown) => cause)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: NETWORK_ERROR, message: '请求超时，请检查网络连接后重试' })
+  })
+
   it('reports a 401 as a lost session', async () => {
     const handler = vi.fn()
     setUnauthorizedHandler(handler)

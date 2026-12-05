@@ -86,7 +86,7 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	}
 	_ = file.Close()
 	query := url.Values{}
-	for _, pragma := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(ON)"} {
+	for _, pragma := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(ON)", "temp_store(MEMORY)"} {
 		query.Add("_pragma", pragma)
 	}
 	// Write transactions take the lock up front instead of failing on upgrade.

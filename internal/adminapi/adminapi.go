@@ -308,3 +308,15 @@ type BackupStatus struct {
 	LatestAt *int64 `json:"latestAt" tstype:"number | null,required"`
 	KeyInDir bool   `json:"keyInDir"`
 }
+
+// Overview aggregates the admin dashboard bootstrap payload into one round-trip.
+type OverviewResponse struct {
+	Accounts      []Account          `json:"accounts"`
+	Challenges    []TencentChallenge `json:"challenges"`
+	Monitor       Monitor            `json:"monitor"`
+	MonitorStatus MonitorStatus      `json:"monitorStatus"`
+	MonitorEvents []MonitorEvent     `json:"monitorEvents"`
+	Tokens        []Token            `json:"tokens"`
+	Users         []User             `json:"users"`
+	TwoFactor     TwoFactorStatus    `json:"twoFactor"`
+}
