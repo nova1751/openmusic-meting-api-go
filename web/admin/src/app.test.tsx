@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { App } from '@/app'
 import { json, stubFetch } from '@/test/utils'
 
@@ -17,6 +17,11 @@ const EMPTY_OVERVIEW = {
   twoFactor: { enabled: false },
 }
 const expired = () => json(401, { error: '请先登录' })
+
+beforeAll(async () => {
+  // Warm the lazy Dashboard chunk before Testing Library's 1s findBy timeouts run on slower CI runners.
+  await import('@/features/dashboard')
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
