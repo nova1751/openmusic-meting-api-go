@@ -1,0 +1,37 @@
+[Unit]
+Description=OpenMusic Meting API Go
+Documentation=https://github.com/nova1751/openmusic-meting-api-go
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=meting
+Group=meting
+EnvironmentFile=/etc/openmusic-meting/meting.env
+Environment=GOMEMLIMIT=384MiB
+ExecStart=/opt/openmusic-meting-go/current/meting
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+# Strict filesystem and privilege sandboxing (512 MiB VPS tested)
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openmusic-meting-go
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -73,7 +73,7 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 		t.Fatalf("first: code=%d headers=%v", first.Code, first.Header())
 	}
 	etag := first.Header().Get("ETag")
-	if etag == "" || first.Header().Get("Cache-Control") != "private, no-cache" {
+	if etag == "" || first.Header().Get("Cache-Control") != "public, max-age=60, stale-while-revalidate=300" {
 		t.Fatalf("missing ETag/Cache-Control: %v", first.Header())
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(first.Body.Bytes()))
@@ -310,7 +310,7 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 			w := httptest.NewRecorder()
 			gw.ServeHTTP(w, newTestRequest(http.MethodGet, "/api?server=netease&type=lrc&id=1", true, ""))
 			if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" ||
-				w.Header().Get("Cache-Control") != "public, max-age=3600" {
+				w.Header().Get("Cache-Control") != "public, max-age=3600, stale-while-revalidate=600" {
 				t.Errorf("lrc call %d: code=%d headers=%v", i, w.Code, w.Header())
 			}
 			etags[i] = w.Header().Get("ETag")
@@ -337,7 +337,7 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 		t.Fatalf("pic caching failed: codes=%d,%d calls=%d", pic1.Code, pic2.Code, picCalls.Load())
 	}
 	picETag := pic1.Header().Get("ETag")
-	if picETag == "" || pic1.Header().Get("Cache-Control") != "public, max-age=3600" {
+	if picETag == "" || pic1.Header().Get("Cache-Control") != "public, max-age=3600, stale-while-revalidate=600" {
 		t.Fatalf("pic headers: %v", pic1.Header())
 	}
 	pic304 := httptest.NewRecorder()
@@ -346,14 +346,15 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 		t.Fatalf("pic 304: code=%d", pic304.Code)
 	}
 
-	// 3. Playback URLs are NEVER cached and remain no-store, private.
+	// 3. Playback URLs use short private caching inside urlFreshTTL (tested in detail below).
 	url1 := httptest.NewRecorder()
 	gw.ServeHTTP(url1, newTestRequest(http.MethodGet, "/api?server=netease&type=url&id=1", false, ""))
 	url2 := httptest.NewRecorder()
 	gw.ServeHTTP(url2, newTestRequest(http.MethodGet, "/api?server=netease&type=url&id=1", false, ""))
-	if urlCalls.Load() != 2 || url1.Header().Get("Location") == url2.Header().Get("Location") ||
-		url1.Header().Get("Cache-Control") != "no-store, private" {
-		t.Fatalf("url should not be cached: calls=%d loc1=%q loc2=%q cc=%q",
+	if urlCalls.Load() != 1 || url1.Code != http.StatusFound || url2.Code != http.StatusFound ||
+		url1.Header().Get("Location") != url2.Header().Get("Location") ||
+		!strings.HasPrefix(url1.Header().Get("Cache-Control"), "private, max-age=") {
+		t.Fatalf("url short cache mismatch: calls=%d loc1=%q loc2=%q cc=%q",
 			urlCalls.Load(), url1.Header().Get("Location"), url2.Header().Get("Location"), url1.Header().Get("Cache-Control"))
 	}
 
@@ -438,5 +439,226 @@ func TestGatewayCORSVaryCanonicalOriginAndSingleflightIsolation(t *testing.T) {
 	}
 	if noOrigin.Header().Get("X-Frame-Options") != "DENY" || noOrigin.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("missing gateway security headers: %v", noOrigin.Header())
+	}
+}
+
+func TestPlaybackURLShortCacheSingleflightStrictExpiryAndQuality(t *testing.T) {
+	var urlCalls atomic.Int32
+	var seenQuality []string
+	var mu sync.Mutex
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("type") {
+		case "playlist":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"url": "https://music.example/api?server=netease&type=url&id=101",
+				"pic": "https://music.example/api?server=netease&type=pic&id=101",
+				"lrc": "https://music.example/api?server=netease&type=lrc&id=101",
+			}, {
+				"url": "https://music.example/api?server=netease&type=url&id=102",
+				"pic": "https://music.example/api?server=netease&type=pic&id=102",
+				"lrc": "https://music.example/api?server=netease&type=lrc&id=102",
+			}})
+		case "url":
+			mu.Lock()
+			seenQuality = append(seenQuality, q.Get("quality"))
+			mu.Unlock()
+			if q.Get("id") == "102" {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"success":false,"code":"MUSIC_URL_UNAVAILABLE","error":"forbidden"}`)
+				return
+			}
+			n := urlCalls.Add(1)
+			time.Sleep(15 * time.Millisecond)
+			http.Redirect(w, r, "https://cdn.example/track.mp3?n="+strconv.Itoa(int(n)), http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	gw, err := New(upstream, testGWToken, "", Config{
+		PublicBase:     "https://music.example",
+		Origins:        []string{"https://blog.example"},
+		DefaultQuality: "exhigh",
+		Collections:    []Collection{{Server: "netease", Type: "playlist", ID: "42", Quality: "lossless"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clockMu sync.Mutex
+	now := time.Unix(1_800_000_000, 0)
+	gw.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	req := func(target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Header.Set("Origin", "https://blog.example")
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, r)
+		return w
+	}
+
+	// Concurrent URL requests coalesce via singleflight and forward collection quality override.
+	var wg sync.WaitGroup
+	locs := make([]string, 8)
+	for i := range 8 {
+		wg.Go(func() {
+			w := req("/api?server=netease&type=url&id=101")
+			if w.Code != http.StatusFound || w.Header().Get("Cache-Control") != "private, max-age=60" {
+				t.Errorf("url %d: code=%d cc=%q body=%s", i, w.Code, w.Header().Get("Cache-Control"), w.Body.String())
+			}
+			locs[i] = w.Header().Get("Location")
+		})
+	}
+	wg.Wait()
+	if urlCalls.Load() != 1 || locs[0] == "" {
+		t.Fatalf("expected 1 singleflight url call, got %d (%q)", urlCalls.Load(), locs[0])
+	}
+	mu.Lock()
+	if len(seenQuality) != 1 || seenQuality[0] != "lossless" {
+		t.Fatalf("expected quality=lossless, got %v", seenQuality)
+	}
+	mu.Unlock()
+
+	// Advancing past urlFreshTTL MUST NOT serve stale playback URLs.
+	advance(defaultURLFreshTTL + time.Second)
+	fresh := req("/api?server=netease&type=url&id=101")
+	if fresh.Code != http.StatusFound || fresh.Header().Get("Location") == locs[0] || urlCalls.Load() != 2 {
+		t.Fatalf("expected fresh URL after expiry: code=%d loc=%q calls=%d", fresh.Code, fresh.Header().Get("Location"), urlCalls.Load())
+	}
+
+	// Upstream 403 error responses are never cached and keep no-store.
+	errResp1 := req("/api?server=netease&type=url&id=102")
+	errResp2 := req("/api?server=netease&type=url&id=102")
+	if errResp1.Code != http.StatusForbidden || errResp1.Header().Get("Cache-Control") != "no-store, private" || errResp2.Code != http.StatusForbidden {
+		t.Fatalf("expected uncached 403 passthrough: code1=%d cc=%q", errResp1.Code, errResp1.Header().Get("Cache-Control"))
+	}
+}
+
+func TestDirectModeRateLimitCORSJSONLyricsAndErrors(t *testing.T) {
+	if _, err := New(http.NotFoundHandler(), testGWToken, "too-short-secret", Config{
+		PublicBase:  "https://music.example",
+		Origins:     []string{"https://blog.example"},
+		Collections: []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
+	}); err == nil {
+		t.Fatal("expected weak non-empty secret to be rejected")
+	}
+
+	var lrcPlainCalls, lrcJSONCalls atomic.Int32
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("type") {
+		case "playlist":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"url": "https://music.example/api?server=netease&type=url&id=1",
+				"pic": "https://music.example/api?server=netease&type=pic&id=1",
+				"lrc": "https://music.example/api?server=netease&type=lrc&id=1",
+			}})
+		case "lrc":
+			if q.Get("format") == "json" {
+				lrcJSONCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = io.WriteString(w, `{"version":1,"lyric":"[00:01.00]hello"}`)
+				return
+			}
+			lrcPlainCalls.Add(1)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, "[00:01.00]hello")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	gw, err := New(upstream, testGWToken, "", Config{
+		PublicBase:      "https://music.example",
+		Origins:         []string{"https://blog.example"},
+		AllowJSONLyrics: true,
+		ClientIPHeader:  "X-Real-IP",
+		RateLimit:       &RateLimitConfig{RequestsPerMinute: 60, Burst: 2},
+		Collections:     []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Unix(1_800_000_000, 0)
+	gw.now = func() time.Time { return now }
+
+	// Preflight CORS headers without X-Music-Origin-Key in direct mode.
+	optReq := httptest.NewRequest(http.MethodOptions, "/api", nil)
+	optReq.Header.Set("Origin", "https://blog.example")
+	optRec := httptest.NewRecorder()
+	gw.ServeHTTP(optRec, optReq)
+	if optRec.Code != http.StatusNoContent ||
+		optRec.Header().Get("Access-Control-Max-Age") != "86400" ||
+		!strings.Contains(optRec.Header().Get("Access-Control-Expose-Headers"), "Retry-After") {
+		t.Fatalf("preflight CORS mismatch: code=%d headers=%v", optRec.Code, optRec.Header())
+	}
+
+	// Disallowed Origin yields structured JSON error, not text/plain.
+	badOriginReq := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", nil)
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginRec := httptest.NewRecorder()
+	gw.ServeHTTP(badOriginRec, badOriginReq)
+	if badOriginRec.Code != http.StatusForbidden ||
+		!strings.HasPrefix(badOriginRec.Header().Get("Content-Type"), "application/json") ||
+		!strings.Contains(badOriginRec.Body.String(), `"SITE_GATEWAY_FORBIDDEN"`) {
+		t.Fatalf("expected JSON 403 error, got %d %v %s", badOriginRec.Code, badOriginRec.Header(), badOriginRec.Body.String())
+	}
+
+	// Plain and JSON lyrics cache in distinct slots and enforce strict validation.
+	for _, tc := range []struct {
+		target string
+		want   int
+		calls  *atomic.Int32
+	}{
+		{"/api?server=netease&type=lrc&id=1", http.StatusOK, &lrcPlainCalls},
+		{"/api?server=netease&type=lrc&id=1&format=json", http.StatusOK, &lrcJSONCalls},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.target, nil)
+		r.Header.Set("X-Real-IP", "198.51.100.10")
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, r)
+		if w.Code != tc.want || tc.calls.Load() != 1 {
+			t.Fatalf("%s: code=%d calls=%d body=%s", tc.target, w.Code, tc.calls.Load(), w.Body.String())
+		}
+	}
+
+	// 3rd request from same X-Real-IP exceeds Burst=2 -> 429 RATE_LIMITED with Retry-After,
+	// while a different IP succeeds immediately.
+	r3 := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=lrc&id=1", nil)
+	r3.Header.Set("X-Real-IP", "198.51.100.10")
+	w3 := httptest.NewRecorder()
+	gw.ServeHTTP(w3, r3)
+	if w3.Code != http.StatusTooManyRequests || w3.Header().Get("Retry-After") == "" ||
+		!strings.Contains(w3.Body.String(), `"RATE_LIMITED"`) {
+		t.Fatalf("expected 429 rate limit, got %d headers=%v body=%s", w3.Code, w3.Header(), w3.Body.String())
+	}
+
+	rOtherIP := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=lrc&id=1", nil)
+	rOtherIP.Header.Set("X-Real-IP", "203.0.113.55")
+	wOther := httptest.NewRecorder()
+	gw.ServeHTTP(wOther, rOtherIP)
+	if wOther.Code != http.StatusOK || wOther.Header().Get("X-RateLimit-Limit") != "60" {
+		t.Fatalf("expected separate IP to succeed, got %d headers=%v", wOther.Code, wOther.Header())
+	}
+
+	// format=json on non-lrc type is rejected with 400 JSON.
+	badFormat := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=pic&id=1&format=json", nil)
+	badFormat.Header.Set("X-Real-IP", "203.0.113.56")
+	wBadFormat := httptest.NewRecorder()
+	gw.ServeHTTP(wBadFormat, badFormat)
+	if wBadFormat.Code != http.StatusBadRequest || !strings.Contains(wBadFormat.Body.String(), `"INVALID_MUSIC_REQUEST"`) {
+		t.Fatalf("expected 400 on format for pic, got %d %s", wBadFormat.Code, wBadFormat.Body.String())
 	}
 }

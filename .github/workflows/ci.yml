@@ -16,6 +16,14 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
+      - name: Check Go formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            echo "::error::Unformatted Go files (run gofmt -w .):"
+            echo "$unformatted"
+            exit 1
+          fi
       - name: Check changed Go packages
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 type Config struct {
@@ -26,14 +27,15 @@ type Config struct {
 	// AssertionFromEnv is true when OPENMUSIC_AUTH_ENABLED fixes RequireAssertion.
 	AssertionFromEnv bool
 	// Accounts come from the *_ACCOUNTS_FILE variables when there is no data directory.
-	Accounts          map[string][]music.Account
-	QishuiSigner      string
-	LoudnessURL       string
-	RequestTimeout    time.Duration
-	DJPageDelay       time.Duration
-	SiteGatewayConfig string
-	SiteGatewayAddr   string
-	SiteGatewaySecret string
+	Accounts                  map[string][]music.Account
+	QishuiSigner              string
+	LoudnessURL               string
+	RequestTimeout            time.Duration
+	DJPageDelay               time.Duration
+	SiteGatewayConfig         string
+	SiteGatewayAddr           string
+	SiteGatewaySecret         string
+	SiteGatewayClientIPHeader string
 	// DataDir holds the SQLite database, the credential key and backups.
 	DataDir string
 	// ImportNodeDir is a Node.js data directory loaded once into an empty database.
@@ -78,10 +80,16 @@ func Load() (Config, error) {
 		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
 	}
 	if value := strings.TrimSpace(os.Getenv("ADMIN_CLIENT_IP_HEADER")); value != "" {
-		if !validHeaderName(value) {
+		if !providerhttp.ValidHeaderName(value) {
 			return cfg, errors.New("ADMIN_CLIENT_IP_HEADER must be a header name such as X-Forwarded-For or X-Real-IP")
 		}
 		cfg.AdminClientIPHeader = http.CanonicalHeaderKey(value)
+	}
+	if value := strings.TrimSpace(os.Getenv("SITE_GATEWAY_CLIENT_IP_HEADER")); value != "" {
+		if !providerhttp.ValidHeaderName(value) {
+			return cfg, errors.New("SITE_GATEWAY_CLIENT_IP_HEADER must be a header name such as X-Forwarded-For or X-Real-IP")
+		}
+		cfg.SiteGatewayClientIPHeader = http.CanonicalHeaderKey(value)
 	}
 	if cfg.Addr == "" {
 		port := os.Getenv("PORT")
@@ -239,13 +247,4 @@ func validateServiceURL(name, raw string) error {
 		return fmt.Errorf("invalid %s: must be an HTTP or HTTPS URL without credentials or fragment", name)
 	}
 	return nil
-}
-
-func validHeaderName(name string) bool {
-	for _, c := range name {
-		if !(c == '-' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') {
-			return false
-		}
-	}
-	return name != "" && len(name) <= 64
 }

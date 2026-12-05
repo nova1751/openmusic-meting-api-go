@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,5 +104,41 @@ func TestImportFromAnEmptyDirectoryFails(t *testing.T) {
 	}
 	if found, err := db.HasTokens(context.Background()); err != nil || !found {
 		t.Fatalf("import after fixing the mount: %v %v", found, err)
+	}
+}
+
+func TestLoadSiteGatewayDefaults(t *testing.T) {
+	base, err := url.Parse("https://music.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	gwPath := filepath.Join(dir, "gw.json")
+	if err := os.WriteFile(gwPath, []byte(`{"origins":["https://blog.example"],"collections":[{"server":"netease","type":"playlist","id":"1"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := loadSiteGateway(config.Config{
+		PublicBase:                base,
+		SiteGatewayConfig:         gwPath,
+		AdminClientIPHeader:       "X-Real-Ip",
+		SiteGatewayClientIPHeader: "Cf-Connecting-Ip",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicBase != "https://music.example" || got.ClientIPHeader != "Cf-Connecting-Ip" {
+		t.Fatalf("unexpected defaults: %+v", got)
+	}
+
+	gotAdminFallback, err := loadSiteGateway(config.Config{
+		PublicBase:          base,
+		SiteGatewayConfig:   gwPath,
+		AdminClientIPHeader: "X-Real-Ip",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAdminFallback.ClientIPHeader != "X-Real-Ip" {
+		t.Fatalf("expected AdminClientIPHeader fallback, got %q", gotAdminFallback.ClientIPHeader)
 	}
 }

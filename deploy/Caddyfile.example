@@ -1,0 +1,46 @@
+# Mode A: Standalone Single-VPS Deployment with Caddy (No Cloudflare Worker required)
+# Replace music.example.com with your domain. Caddy handles TLS automatically.
+#
+# In meting environment:
+#   PUBLIC_BASE_URL=https://music.example.com
+#   METING_NATIVE_ADMIN=true
+#   ADMIN_CLIENT_IP_HEADER=X-Forwarded-For
+#   SITE_GATEWAY_CLIENT_IP_HEADER=X-Forwarded-For
+#   METING_SITE_GATEWAY_CONFIG=/etc/openmusic-meting/site-gateway.json
+#   # Leave MUSIC_ORIGIN_SECRET unset for direct loopback reverse-proxy mode.
+
+music.example.com {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Public lightweight client endpoint (whitelisted collections + built-in IP rate limit)
+	@publicApi {
+		path /api /api/* /health
+	}
+	handle @publicApi {
+		reverse_proxy 127.0.0.1:3358
+	}
+
+	# Admin dashboard and internal admin API
+	@admin {
+		path /admin /admin/*
+	}
+	handle @admin {
+		# Optional extra Basic Auth perimeter (generate hash via: caddy hash-password)
+		# basic_auth {
+		# 	admin $2a$14$REPLACE_WITH_BCRYPT_HASH
+		# }
+		reverse_proxy 127.0.0.1:3357
+	}
+
+	# Readiness probe (optional: restrict to localhost/monitoring IPs in production)
+	handle /readyz {
+		reverse_proxy 127.0.0.1:3357
+	}
+
+	respond "Not Found" 404
+}

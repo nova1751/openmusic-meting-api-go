@@ -92,9 +92,9 @@ func (s *Server) wrapMedia(r *http.Request, platform string, link *music.Link) e
 }
 
 func (s *Server) augmentLoudness(r *http.Request, provider music.Provider, req music.Request, result *music.Result) {
-	// Skip when the provider already returned native loudness (NetEase/Kugou/Qishui)
-	// or for Qishui, whose /audio/qishui proxy requires OpenMusic auth headers.
-	if len(result.Link.Loudness) > 0 || req.Platform == "qishui" || s.LoudnessURL == nil || s.LoudnessClient == nil {
+	// Skip when the client opts out, the provider already returned native loudness
+	// (NetEase/Kugou/Qishui), or for Qishui whose /audio/qishui proxy requires auth headers.
+	if req.SkipLoudness || len(result.Link.Loudness) > 0 || req.Platform == "qishui" || s.LoudnessURL == nil || s.LoudnessClient == nil {
 		return
 	}
 	rawURL := s.LoudnessURL()

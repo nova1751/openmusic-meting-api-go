@@ -80,8 +80,17 @@ func WriteJSON(w http.ResponseWriter, r *http.Request, status int, body any, min
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	raw := buf.Bytes()
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	writeCompressed(w, r, status, "application/json; charset=utf-8", buf.Bytes(), minGzipBytes)
+}
+
+// WriteText writes a text response, compressing payloads >= minGzipBytes when
+// the client accepts gzip (when minGzipBytes > 0).
+func WriteText(w http.ResponseWriter, r *http.Request, status int, contentType, text string, minGzipBytes int) {
+	writeCompressed(w, r, status, contentType, []byte(text), minGzipBytes)
+}
+
+func writeCompressed(w http.ResponseWriter, r *http.Request, status int, contentType string, raw []byte, minGzipBytes int) {
+	w.Header().Set("Content-Type", contentType)
 	if minGzipBytes > 0 && len(raw) >= minGzipBytes {
 		w.Header().Add("Vary", "Accept-Encoding")
 		if AcceptsGzip(r) {

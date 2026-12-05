@@ -40,6 +40,12 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       assetsDir: 'assets',
       rollupOptions: {
+        onwarn(warning, warn) {
+          if (warning.code === 'INVALID_ANNOTATION' && typeof warning.id === 'string' && /[\\/]node_modules[\\/](?:zod|@zod)[\\/]/.test(warning.id)) {
+            return
+          }
+          warn(warning)
+        },
         output: {
           experimentalMinChunkSize: 20_000,
           manualChunks(id) {

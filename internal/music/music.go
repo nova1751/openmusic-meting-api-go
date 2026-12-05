@@ -26,6 +26,7 @@ type Request struct {
 	Format        string
 	FM            bool
 	Redirect      bool
+	SkipLoudness  bool
 	Page          Pagination
 }
 

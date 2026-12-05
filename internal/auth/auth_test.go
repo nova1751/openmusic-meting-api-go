@@ -129,3 +129,34 @@ func TestPreflightAvoidsDuplicateStoredTokenLookup(t *testing.T) {
 		t.Fatalf("expected 1 lookup and 1 usage record, got lookups=%d used=%d", lookups.Load(), usedCalls.Load())
 	}
 }
+
+func TestInternalTokenSupportsTokenlessVerifier(t *testing.T) {
+	now := time.Unix(1_890_000_000, 0)
+	v := New("", true)
+	v.now = func() time.Time { return now }
+	internalToken := "ephemeral-internal-gateway-token-32!"
+	v.SetInternalToken(internalToken)
+
+	target := "/api?server=netease&type=playlist&id=1"
+	claims := fmt.Sprintf(`{"v":1,"sub":"openmusic:system","purpose":"system","ts":%d,"nonce":"000000000000000000000002"}`, now.Unix())
+	payload := base64.RawURLEncoding.EncodeToString([]byte(claims))
+	hash := sha256.Sum256(nil)
+	mac := hmac.New(sha256.New, []byte(internalToken))
+	_, _ = mac.Write([]byte(strings.Join([]string{payload, http.MethodGet, target, hex.EncodeToString(hash[:])}, "\n")))
+
+	r := httptest.NewRequest(http.MethodGet, target, nil)
+	r.Header.Set("Authorization", "Bearer "+internalToken)
+	r.Header.Set("X-OpenMusic-Assertion", payload)
+	r.Header.Set("X-OpenMusic-Signature", base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+	if got := v.Verify(r, nil); got != "" {
+		t.Fatalf("expected internal token verify pass, got %q", got)
+	}
+
+	other := httptest.NewRequest(http.MethodGet, target, nil)
+	other.Header.Set("Authorization", "Bearer "+key)
+	other.Header.Set("X-OpenMusic-Assertion", payload)
+	other.Header.Set("X-OpenMusic-Signature", r.Header.Get("X-OpenMusic-Signature"))
+	if got := v.Verify(other, nil); got != Required {
+		t.Fatalf("expected non-matching token to fail, got %q", got)
+	}
+}

@@ -11,13 +11,14 @@ import (
 
 func publicRequest(q url.Values) music.Request {
 	return music.Request{
-		Platform: valueOr(q.Get("server"), "netease"),
-		Type:     valueOr(q.Get("type"), "playlist"),
-		ID:       valueOr(q.Get("id"), "6907557348"),
-		Quality:  strings.ToLower(q.Get("quality")),
-		Format:   q.Get("format"),
-		FM:       q.Get("fm") == "1",
-		Redirect: q.Get("redirect") == "1" || q.Get("redirect") == "true",
+		Platform:     valueOr(q.Get("server"), "netease"),
+		Type:         valueOr(q.Get("type"), "playlist"),
+		ID:           valueOr(q.Get("id"), "6907557348"),
+		Quality:      strings.ToLower(q.Get("quality")),
+		Format:       q.Get("format"),
+		FM:           q.Get("fm") == "1",
+		Redirect:     q.Get("redirect") == "1" || q.Get("redirect") == "true",
+		SkipLoudness: q.Get("loudness") == "0" || strings.EqualFold(q.Get("loudness"), "false"),
 	}
 }
 

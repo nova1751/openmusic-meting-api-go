@@ -1,9 +1,32 @@
 {
   "publicBase": "https://music.example.com",
-  "origins": ["https://example.com", "https://blog.example.com"],
+  "origins": [
+    "https://example.com",
+    "https://blog.example.com"
+  ],
+  "defaultQuality": "exhigh",
+  "allowJSONLyrics": true,
+  "clientIPHeader": "X-Real-IP",
+  "rateLimit": {
+    "requestsPerMinute": 180,
+    "burst": 45
+  },
   "collections": [
-    {"server": "netease", "type": "playlist", "id": "123456"},
-    {"server": "netease", "type": "album", "id": "123456"},
-    {"server": "tencent", "type": "playlist", "id": "123456"}
+    {
+      "server": "netease",
+      "type": "playlist",
+      "id": "123456"
+    },
+    {
+      "server": "netease",
+      "type": "album",
+      "id": "123456",
+      "quality": "lossless"
+    },
+    {
+      "server": "tencent",
+      "type": "playlist",
+      "id": "123456"
+    }
   ]
 }

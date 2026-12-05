@@ -18,7 +18,7 @@ func isolate(t *testing.T) {
 		"ADMIN_USERNAME", "ADMIN_PASSWORD", "PUBLIC_BASE_URL", "REQUEST_TIMEOUT", "NETEASE_DJ_PAGE_DELAY_MS",
 		"NETEASE_ACCOUNTS_FILE", "TENCENT_ACCOUNTS_FILE", "KUGOU_ACCOUNTS_FILE", "QISHUI_ACCOUNTS_FILE",
 		"QISHUI_SIGNER_URL", "LOUDNESS_SERVICE_URL", "METING_SITE_GATEWAY_CONFIG", "METING_SITE_GATEWAY_ADDR",
-		"MUSIC_ORIGIN_SECRET",
+		"MUSIC_ORIGIN_SECRET", "SITE_GATEWAY_CLIENT_IP_HEADER",
 		"LEGACY_URL", "LEGACY_BRIDGE_KEY", "METING_NODE_DATA_DIR", "METING_NODE_TOKEN_NAME",
 	} {
 		t.Setenv(name, "")
@@ -44,6 +44,7 @@ func TestLoadRejectsInvalidCombinations(t *testing.T) {
 		{"admin without HTTPS origin", map[string]string{"METING_DATA_DIR": "/data", "METING_NATIVE_ADMIN": "true", "PUBLIC_BASE_URL": "http://music.example"}, "HTTPS PUBLIC_BASE_URL"},
 		{"admin without database", map[string]string{"METING_API_TOKEN": token, "METING_NATIVE_ADMIN": "true", "PUBLIC_BASE_URL": "https://music.example"}, "METING_DATA_DIR"},
 		{"invalid client IP header", map[string]string{"METING_DATA_DIR": "/data", "ADMIN_CLIENT_IP_HEADER": "X-Real-IP: 1.2.3.4"}, "ADMIN_CLIENT_IP_HEADER"},
+		{"invalid gateway client IP header", map[string]string{"METING_DATA_DIR": "/data", "SITE_GATEWAY_CLIENT_IP_HEADER": "X-Forwarded-For; bad"}, "SITE_GATEWAY_CLIENT_IP_HEADER"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolate(t)
@@ -65,12 +66,13 @@ func TestLoadDataDirectoryMode(t *testing.T) {
 	t.Setenv("PUBLIC_BASE_URL", "https://music.example/meting/")
 	t.Setenv("PORT", "8080")
 	t.Setenv("ADMIN_CLIENT_IP_HEADER", "x-real-ip")
+	t.Setenv("SITE_GATEWAY_CLIENT_IP_HEADER", "cf-connecting-ip")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.AdminClientIPHeader != "X-Real-Ip" {
-		t.Fatalf("client IP header %q", cfg.AdminClientIPHeader)
+	if cfg.AdminClientIPHeader != "X-Real-Ip" || cfg.SiteGatewayClientIPHeader != "Cf-Connecting-Ip" {
+		t.Fatalf("client IP headers admin=%q gw=%q", cfg.AdminClientIPHeader, cfg.SiteGatewayClientIPHeader)
 	}
 	if cfg.Addr != "127.0.0.1:8080" || cfg.DataDir != "/data" || cfg.ImportNodeDir != "/old" || !cfg.NativeAdmin ||
 		cfg.PublicBase.String() != "https://music.example/meting" || !cfg.RequireAssertion || cfg.AssertionFromEnv {

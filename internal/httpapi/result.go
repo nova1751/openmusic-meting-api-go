@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 func (s *Server) writeResult(w http.ResponseWriter, r *http.Request, req music.Request, result music.Result) {
@@ -36,8 +37,7 @@ func (s *Server) writeResult(w http.ResponseWriter, r *http.Request, req music.R
 			})
 			return
 		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte(mergeLRC(result.Lyrics.Lyric, result.Lyrics.Translation)))
+		providerhttp.WriteText(w, r, http.StatusOK, "text/plain; charset=utf-8", mergeLRC(result.Lyrics.Lyric, result.Lyrics.Translation), 512)
 	default:
 		base := s.apiBase(r)
 		list := append([]music.Item{}, result.Items...)

@@ -102,4 +102,17 @@ describe('App', () => {
       expect(label.className).toContain('group-data-[collapsible=icon]:pointer-events-none')
     }
   })
+
+  it('shows and clears the offline status banner on network transitions', async () => {
+    stubFetch({ 'GET /admin/api/session': expired })
+    render(<App />)
+    expect(await screen.findByRole('button', { name: '登录' })).toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    window.dispatchEvent(new Event('offline'))
+    expect(await screen.findByRole('status')).toHaveTextContent('当前处于离线状态')
+
+    window.dispatchEvent(new Event('online'))
+    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument())
+  })
 })

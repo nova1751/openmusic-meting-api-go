@@ -2,7 +2,7 @@
 
 [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) 的 Go 移植版，原生接入网易云、QQ 音乐、酷狗和汽水音乐。服务是一个静态二进制文件：状态保存在内嵌的 SQLite 数据库中，管理后台也编译进二进制。
 
-[English](./README.md) · [发行版本](https://github.com/nova1751/openmusic-meting-api-go/releases) · [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)
+[English](./README.md) · [部署与客户端指南](./docs/DEPLOYMENT.zh-CN.md) · [发行版本](https://github.com/nova1751/openmusic-meting-api-go/releases) · [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)
 
 ## 功能
 
@@ -111,7 +111,7 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | --- | --- | --- |
 | `PORT` | `3000` | 未设置 `LISTEN_ADDR` 时使用的端口 |
 | `LISTEN_ADDR` | `127.0.0.1:$PORT` | 完整监听地址。容器镜像设为 `:3000`。管理后台和网站网关要求回环地址。 |
-| `METING_API_TOKEN` | 未设置 | 至少 32 个非空白字符的固定 API 令牌。设置了 `METING_DATA_DIR` 时可选，后台创建的 Token 与它同时有效。两者都没有时 `/api` 拒绝所有请求；此时只有启用管理后台才能启动，以便创建 Token。 |
+| `METING_API_TOKEN` | 未设置 | 至少 32 个非空白字符的固定 API 令牌。设置了 `METING_DATA_DIR` 时可选，后台创建的 Token 与它同时有效；仅启用网站网关时也可选（未设置时自动签发进程内临时令牌）。 |
 | `OPENMUSIC_AUTH_ENABLED` | 后台设置，否则为 `true` | 是否要求签名断言。设置后优先于后台设置。设为 `false` 后仍校验 Bearer 令牌。 |
 | `METING_DATA_DIR` | 未设置 | 保存数据库、凭据密钥、备份和汽水音频缓存的目录 |
 | `METING_IMPORT_NODE_DIR` | 未设置 | 首次启动且数据库为空时导入的 Node.js 数据目录，只读不写。需要同时设置 `METING_DATA_DIR`。 |
@@ -122,10 +122,11 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | `ADMIN_USERNAME`、`ADMIN_PASSWORD` | `admin`、未设置 | 数据库中没有用户时创建第一个管理员，密码至少 8 个字符 |
 | `NETEASE_ACCOUNTS_FILE` | 未设置 | 账号文件模式的网易云账号 |
 | `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台的账号文件 |
-| `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务的后备地址；后台保存的值优先 |
-| `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关 JSON 配置文件 |
+| `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务的后备地址；后台保存的值优先。直连 `/api?type=url` 客户端可附加 `&loudness=0` 跳过响度探测 |
+| `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关 JSON 配置文件（见 [部署模板](./deploy) 与 [部署指南](./docs/DEPLOYMENT.zh-CN.md)） |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | 网站网关监听地址；只允许回环地址 |
-| `MUSIC_ORIGIN_SECRET` | 未设置 | 网站网关与可信边缘代理共享的密钥，至少 32 字节 |
+| `MUSIC_ORIGIN_SECRET` | 未设置 | 网站网关与 Cloudflare Worker 等边缘代理的共享密钥（至少 32 字节）；单机 VPS 反代直连模式留空即可 |
+| `SITE_GATEWAY_CLIENT_IP_HEADER` | 默认沿用 `ADMIN_CLIENT_IP_HEADER` | 反向代理传递客户端 IP 的请求头（如 `X-Real-IP`、`X-Forwarded-For`、`CF-Connecting-IP`），用于网站网关按 IP 限流 |
 | `PUBLIC_BASE_URL` | 当前请求的协议和主机 | 生成资源链接时使用的公开基址，可包含子路径。 |
 | `REQUEST_TIMEOUT` | `45s` | 每个 API 请求的总时限 |
 | `NETEASE_DJ_PAGE_DELAY_MS` | `400` | 网易云电台分页请求之间的间隔，单位为毫秒 |
@@ -148,7 +149,7 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 
 管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。登录失败只会对猜错的客户端锁定该用户名，猜测大量用户名的客户端本身也会被锁定。请把 `ADMIN_CLIENT_IP_HEADER` 设为代理写入客户端地址的那一个请求头：nginx 配置 `proxy_set_header X-Real-IP $remote_addr` 时用 `X-Real-IP`；Caddy 或 nginx 使用 `$proxy_add_x_forwarded_for` 时用 `X-Forwarded-For`（取最右侧一项）。只信任这一个请求头，因为代理会原样转发客户端自带的其他请求头。未设置时所有访客共用代理的地址，锁定会作用于所有人。QQ 续期需要已保存的设备档案和续期凭据。服务端不运行无头 Chromium：网易云、QQ 与酷狗均支持纯 Go 扫码登录，汽水账号添加与 QQ 交互验证则在后台引导管理员在本机 Chrome 中完成。
 
-网站网关仅允许配置中的歌单、专辑和相应媒体 ID，并校验来源密钥及 Origin。仍需在边缘代理实施限流；Origin 可被非浏览器客户端伪造，公开播放链接也可能被复制。
+网站网关仅放行配置中的歌单、专辑和对应媒体 ID，严格校验 HTTPS `Origin`，内置按 IP 限流与 2 分钟音频直链短缓存；同时支持单机 VPS 直连 Nginx/Caddy（无需 `MUSIC_ORIGIN_SECRET`）或接入 Cloudflare Worker 边缘代理（配置 `MUSIC_ORIGIN_SECRET` 校验 `X-Music-Origin-Key`）。完整接入方式见 [部署与轻量浏览器客户端接入指南](./docs/DEPLOYMENT.zh-CN.md) 与 [deploy/](./deploy)。
 
 ## 从 v0.3.x 升级
 

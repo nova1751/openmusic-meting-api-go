@@ -199,3 +199,73 @@ func TestLoudnessCacheAvoidsDuplicateProbes(t *testing.T) {
 		t.Fatalf("expected 1 loudness probe across 2 requests, got %d", probes)
 	}
 }
+
+func TestCORSHeadersPlainLRCGzipAndSkipLoudness(t *testing.T) {
+	var loudnessProbes int
+	loudnessSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loudnessProbes++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"loudness":{"gain":-3.0,"peak":0.9}}`)
+	}))
+	defer loudnessSrv.Close()
+
+	longLyric := strings.Repeat("[00:10.00]Lyric line for gzip compression\n", 20)
+	cfg := options(func(_ context.Context, req music.Request) (music.Result, error) {
+		if req.Type == "lrc" {
+			return music.Result{Lyrics: music.Lyrics{Lyric: longLyric}}, nil
+		}
+		return music.Result{Link: music.Link{URL: "https://media.example/track.mp3"}}, nil
+	})
+	cfg.Sources["netease"] = Source{
+		Provider: cfg.Sources["netease"].Provider,
+		Accounts: music.NewAccountPool([]music.Account{{Cookie: "MUSIC_U=test", Membership: music.VIP}}),
+	}
+	cfg.LoudnessURL = func() string { return loudnessSrv.URL }
+	cfg.LoudnessClient = loudnessSrv.Client()
+	app := New(cfg)
+
+	// 1. Preflight OPTIONS includes Max-Age and Expose-Headers.
+	opt := httptest.NewRequest(http.MethodOptions, "/api", nil)
+	optRec := httptest.NewRecorder()
+	app.ServeHTTP(optRec, opt)
+	if optRec.Code != http.StatusNoContent ||
+		optRec.Header().Get("Access-Control-Max-Age") != "86400" ||
+		!strings.Contains(optRec.Header().Get("Access-Control-Expose-Headers"), "X-Qishui-Cache") {
+		t.Fatalf("unexpected CORS headers: %d %v", optRec.Code, optRec.Header())
+	}
+
+	// 2. Plain LRC >= 512B gzips when client accepts gzip, and HEAD suppresses body.
+	lrcReq := httptest.NewRequest(http.MethodGet, "/api?type=lrc&id=1", nil)
+	lrcReq.Header.Set("Authorization", "Bearer "+testToken)
+	lrcReq.Header.Set("Accept-Encoding", "gzip")
+	lrcRec := httptest.NewRecorder()
+	app.ServeHTTP(lrcRec, lrcReq)
+	if lrcRec.Code != http.StatusOK || lrcRec.Header().Get("Content-Encoding") != "gzip" ||
+		lrcRec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("expected gzipped LRC, got %d %v", lrcRec.Code, lrcRec.Header())
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(lrcRec.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	_ = zr.Close()
+	if err != nil || string(decoded) != longLyric {
+		t.Fatalf("decoded LRC mismatch: err=%v len=%d", err, len(decoded))
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/api?type=lrc&id=1", nil)
+	headReq.Header.Set("Authorization", "Bearer "+testToken)
+	headReq.Header.Set("Accept-Encoding", "gzip")
+	headRec := httptest.NewRecorder()
+	app.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("expected empty HEAD body, got %d len=%d", headRec.Code, headRec.Body.Len())
+	}
+
+	// 3. ?loudness=0 skips external loudness probe.
+	urlRes := request(t, app, http.MethodGet, "/api?type=url&id=1&loudness=0", "", true)
+	if urlRes.Code != http.StatusOK || loudnessProbes != 0 {
+		t.Fatalf("expected loudness=0 to skip probes: code=%d probes=%d", urlRes.Code, loudnessProbes)
+	}
+}

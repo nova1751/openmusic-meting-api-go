@@ -74,10 +74,18 @@ func TestAudioDecryptAndRange(t *testing.T) {
 	audio.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, target, nil))
 	actual := resp.Body.Bytes()
 	if resp.Code != 200 || !bytes.Equal(findBox(actual, 0, len(actual), "mdat").data, plain) ||
-		bytes.Contains(actual, []byte("senc")) || resp.Header().Get("Content-Type") != "audio/mp4" {
-		t.Fatalf("unexpected decrypted media: %d %x", resp.Code, actual)
+		bytes.Contains(actual, []byte("senc")) || resp.Header().Get("Content-Type") != "audio/mp4" ||
+		resp.Header().Get("Cache-Control") != "private, max-age=1800" {
+		t.Fatalf("unexpected decrypted media: %d %v %x", resp.Code, resp.Header(), actual)
 	}
 	expectedTag := resp.Header().Get("ETag")
+	req304 := httptest.NewRequest(http.MethodGet, target, nil)
+	req304.Header.Set("If-None-Match", expectedTag)
+	resp304 := httptest.NewRecorder()
+	audio.ServeHTTP(resp304, req304)
+	if resp304.Code != 304 || resp304.Header().Get("Cache-Control") != "private, max-age=1800" {
+		t.Fatalf("304 check failed: %d %v", resp304.Code, resp304.Header())
+	}
 	req := httptest.NewRequest(http.MethodGet, target, nil)
 	req.Header.Set("Range", "bytes=-7")
 	resp = httptest.NewRecorder()
@@ -90,8 +98,9 @@ func TestAudioDecryptAndRange(t *testing.T) {
 	}
 	resp = httptest.NewRecorder()
 	audio.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, "/audio/qishui?t=expired", nil))
-	if resp.Code != 403 || !strings.Contains(resp.Body.String(), "expired") {
-		t.Fatalf("expired token: %d", resp.Code)
+	if resp.Code != 403 || !strings.Contains(resp.Body.String(), "expired") ||
+		resp.Header().Get("Cache-Control") != "no-store, private" {
+		t.Fatalf("expired token: %d %v", resp.Code, resp.Header())
 	}
 	audio.Close()
 }

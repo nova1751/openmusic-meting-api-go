@@ -1,4 +1,5 @@
 import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
+import { WifiOffIcon } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { ErrorBoundary } from '@/components/error-boundary'
@@ -19,11 +20,22 @@ const Dashboard = lazy(() => import('@/features/dashboard').then(module => ({ de
 
 export function App() {
   const [queryClient] = useState(createQueryClient)
+  const online = useOnlineStatus()
   return (
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider>
           <ErrorBoundary fullScreen>
+            {!online && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="bg-destructive text-destructive-foreground flex items-center justify-center gap-2 px-4 py-1.5 text-xs font-medium"
+              >
+                <WifiOffIcon className="size-3.5 shrink-0" />
+                当前处于离线状态，操作将在恢复网络连接后可用
+              </div>
+            )}
             <Suspense fallback={<Loading />}>
               <Root />
             </Suspense>
@@ -33,6 +45,21 @@ export function App() {
       </ThemeProvider>
     </QueryClientProvider>
   )
+}
+
+function useOnlineStatus() {
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine))
+  useEffect(() => {
+    const onOnline = () => setOnline(true)
+    const onOffline = () => setOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+  return online
 }
 
 function Root() {

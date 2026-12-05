@@ -163,6 +163,7 @@ func (a *Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	key := contentKey(entry)
 	w.Header().Set("ETag", `"`+hex.EncodeToString(key[:])+`"`)
+	w.Header().Set("Cache-Control", "private, max-age=1800")
 	if r.Header.Get("If-None-Match") == w.Header().Get("ETag") {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -198,6 +199,7 @@ func (a *Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func audioError(w http.ResponseWriter, status int, message string) {
+	w.Header().Set("Cache-Control", "no-store, private")
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})

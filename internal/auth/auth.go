@@ -44,10 +44,13 @@ type entry struct {
 
 // Verifier implements the OpenMusic server-to-server contract for one server process.
 type Verifier struct {
-	requireAssertion bool
-	assertionSetting func() bool
-	tokenHash        [sha256.Size]byte
-	now              func() time.Time
+	requireAssertion  bool
+	assertionSetting  func() bool
+	hasToken          bool
+	tokenHash         [sha256.Size]byte
+	hasInternalToken  bool
+	internalTokenHash [sha256.Size]byte
+	now               func() time.Time
 
 	mu          sync.Mutex
 	seen        map[[sha256.Size]byte]struct{}
@@ -75,13 +78,28 @@ func (v *Verifier) SetStoredTokens(lookup func(token string) (id string, ok bool
 	v.storedToken, v.tokenUsed = lookup, used
 }
 
+// SetInternalToken registers an ephemeral in-process token (for example for
+// sitegateway) without touching stored admin tokens. Must be called before serving.
+func (v *Verifier) SetInternalToken(token string) {
+	if token == "" {
+		v.hasInternalToken = false
+		return
+	}
+	v.hasInternalToken = true
+	v.internalTokenHash = sha256.Sum256([]byte(token))
+}
+
 func New(token string, requireAssertion bool) *Verifier {
-	return &Verifier{
+	v := &Verifier{
 		requireAssertion: requireAssertion,
-		tokenHash:        sha256.Sum256([]byte(token)),
+		hasToken:         token != "",
 		now:              time.Now,
 		seen:             make(map[[sha256.Size]byte]struct{}),
 	}
+	if v.hasToken {
+		v.tokenHash = sha256.Sum256([]byte(token))
+	}
+	return v
 }
 
 func bearer(r *http.Request) string {
@@ -113,7 +131,10 @@ func (v *Verifier) CheckPreflight(r *http.Request) PreflightResult {
 		return PreflightResult{required: required}
 	}
 	digest := sha256.Sum256([]byte(token))
-	if subtle.ConstantTimeCompare(digest[:], v.tokenHash[:]) == 1 {
+	if v.hasToken && subtle.ConstantTimeCompare(digest[:], v.tokenHash[:]) == 1 {
+		return PreflightResult{token: token, required: required, ok: true}
+	}
+	if v.hasInternalToken && subtle.ConstantTimeCompare(digest[:], v.internalTokenHash[:]) == 1 {
 		return PreflightResult{token: token, required: required, ok: true}
 	}
 	if v.storedToken != nil {

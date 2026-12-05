@@ -2,7 +2,7 @@
 
 A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) with native adapters for NetEase, QQ Music, Qishui Music, and Kugou Music. It is a single static binary: state lives in an embedded SQLite database, and the admin UI is built into the binary.
 
-[简体中文](./README.zh-CN.md) · [Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) · [Migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md)
+[简体中文](./README.zh-CN.md) · [Deployment Guide](./docs/DEPLOYMENT.md) · [Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) · [Migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md)
 
 ## Features
 
@@ -111,7 +111,7 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 | --- | --- | --- |
 | `PORT` | `3000` | Port used when `LISTEN_ADDR` is unset |
 | `LISTEN_ADDR` | `127.0.0.1:$PORT` | Full listen address. The container image sets `:3000`. The admin and the website gateway require a loopback address. |
-| `METING_API_TOKEN` | Unset | Fixed API token with at least 32 non-whitespace characters. Optional with `METING_DATA_DIR`: tokens created in the admin work alongside it. Without either, `/api` rejects every request, and the service only starts when the admin is enabled so a token can be created. |
+| `METING_API_TOKEN` | Unset | Fixed API token with at least 32 non-whitespace characters. Optional with `METING_DATA_DIR` (tokens created in the admin work alongside it); also optional for the internal site gateway, which generates an ephemeral in-process token when unset. |
 | `OPENMUSIC_AUTH_ENABLED` | Admin setting, else `true` | Require signed assertions. When set, it overrides the admin setting. Bearer authentication still applies when `false`. |
 | `METING_DATA_DIR` | Unset | Directory for the database, the credential key, backups and the Qishui audio cache |
 | `METING_IMPORT_NODE_DIR` | Unset | Node.js data directory to import into an empty database on first start; it is only read. Needs `METING_DATA_DIR`. |
@@ -122,10 +122,11 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | `admin`, unset | Create the first administrator when the database has no users. The password needs at least 8 characters. |
 | `NETEASE_ACCOUNTS_FILE` | Unset | NetEase account file for the account-file mode |
 | `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE`, `QISHUI_ACCOUNTS_FILE` | Unset | Account files for the other providers |
-| `QISHUI_SIGNER_URL`, `LOUDNESS_SERVICE_URL` | Unset | Fallback service addresses; values saved in the admin take precedence |
-| `METING_SITE_GATEWAY_CONFIG` | Unset | Optional website gateway JSON configuration file |
+| `QISHUI_SIGNER_URL`, `LOUDNESS_SERVICE_URL` | Unset | Fallback service addresses; values saved in the admin take precedence. Direct `/api?type=url` callers can append `&loudness=0` to skip external loudness probing. |
+| `METING_SITE_GATEWAY_CONFIG` | Unset | Optional website gateway JSON configuration file (see [deploy templates](./deploy) and [Deployment Guide](./docs/DEPLOYMENT.md)) |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | Loopback-only website gateway listener |
-| `MUSIC_ORIGIN_SECRET` | Unset | Shared key for the website gateway and trusted edge proxy; at least 32 bytes |
+| `MUSIC_ORIGIN_SECRET` | Unset | Shared key (`>= 32` chars) for edge proxies such as Cloudflare Workers (`X-Music-Origin-Key`). Leave unset for direct standalone single-VPS reverse-proxy deployments. |
+| `SITE_GATEWAY_CLIENT_IP_HEADER` | Falls back to `ADMIN_CLIENT_IP_HEADER` | Reverse-proxy client IP header (`X-Real-IP`, `X-Forwarded-For`, or `CF-Connecting-IP`) used by the gateway's per-IP rate limiter |
 | `PUBLIC_BASE_URL` | Request origin | Public base URL used in generated resource links. It can include a path prefix. |
 | `REQUEST_TIMEOUT` | `45s` | Timeout for each API request |
 | `NETEASE_DJ_PAGE_DELAY_MS` | `400` | Delay in milliseconds between NetEase radio page requests |
@@ -148,7 +149,7 @@ Only one process may use a data directory at a time. With backups enabled in the
 
 The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. Failed logins lock a username only for the client that guessed wrong, and lock a client that guesses many usernames. Set `ADMIN_CLIENT_IP_HEADER` to the one header your proxy writes with the client address: `X-Real-IP` for nginx with `proxy_set_header X-Real-IP $remote_addr`, or `X-Forwarded-For` for Caddy or nginx with `$proxy_add_x_forwarded_for` (the rightmost entry is used). Only that header is trusted, because a proxy passes other client-supplied headers through. Without it every visitor shares the proxy's address, so a lockout applies to everyone. QQ account renewal requires saved device and refresh credentials. The service does not run headless Chromium: NetEase, QQ and Kugou support direct QR login in Go, while Qishui login and QQ interactive verification guide operators to use their own local Chrome browser.
 
-The optional website gateway restricts collections and media IDs and checks its shared key and Origin. An edge rate limit remains necessary; Origin can be forged outside browsers and public playback links can be copied.
+The optional website gateway restricts collections and media IDs, checks HTTPS `Origin` headers, enforces a built-in per-IP token bucket rate limiter, caches short-lived playback URLs (2m), and optionally enforces `MUSIC_ORIGIN_SECRET` (`X-Music-Origin-Key`) when fronted by an edge proxy such as Cloudflare Workers. It works standalone behind Nginx/Caddy on a single VPS or behind an edge Worker; see [Deployment & Browser Client Guide](./docs/DEPLOYMENT.md) and [deploy templates](./deploy).
 
 ## Upgrading from v0.3.x
 

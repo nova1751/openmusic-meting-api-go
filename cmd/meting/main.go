@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -235,8 +237,18 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		WriteTimeout: 125 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
 	}}
 	var gateway *sitegateway.Gateway
+	var gatewayAddr string
 	if cfg.SiteGatewayConfig != "" {
-		gateway, err = sitegateway.New(api, cfg.Token, cfg.SiteGatewaySecret, siteConfig)
+		gwToken := cfg.Token
+		if gwToken == "" {
+			var raw [32]byte
+			if _, err := rand.Read(raw[:]); err != nil {
+				return fmt.Errorf("generate site gateway internal token: %w", err)
+			}
+			gwToken = hex.EncodeToString(raw[:])
+			options.Verifier.SetInternalToken(gwToken)
+		}
+		gateway, err = sitegateway.New(api, gwToken, cfg.SiteGatewaySecret, siteConfig)
 		if err != nil {
 			return err
 		}
@@ -247,6 +259,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		if !loopback(addr) {
 			return errors.New("site gateway must listen on a loopback IP")
 		}
+		gatewayAddr = addr
 		servers = append(servers, &http.Server{
 			Addr: addr, Handler: gateway, ErrorLog: serverLog, ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
@@ -263,6 +276,12 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		listeners = append(listeners, listener)
 	}
 	logger.Info("server listening", "address", listeners[0].Addr().String(), "admin", admin != nil, "database", db != nil, "version", version)
+	if gateway != nil {
+		logger.Info("site gateway listening", "address", gatewayAddr, "originSecret", gateway.RequireSecret(), "rateLimit", gateway.RateLimitEnabled(), "clientIPHeader", gateway.ClientIPHeader())
+		if gateway.RateLimitEnabled() && gateway.ClientIPHeader() == "" {
+			logger.Warn("site gateway rate limiter uses the proxy peer address because no client IP header is set; set SITE_GATEWAY_CLIENT_IP_HEADER, ADMIN_CLIENT_IP_HEADER, or clientIPHeader in the gateway config")
+		}
+	}
 
 	var background sync.WaitGroup
 	backgroundCtx, stopBackground := context.WithCancel(ctx)
@@ -462,9 +481,19 @@ func loadSiteGateway(cfg config.Config) (sitegateway.Config, error) {
 	if err != nil {
 		return siteConfig, fmt.Errorf("invalid site gateway config: %w", err)
 	}
+	if siteConfig.PublicBase == "" && cfg.PublicBase != nil {
+		siteConfig.PublicBase = cfg.PublicBase.String()
+	}
 	siteBase, err := config.ParseBaseURL(siteConfig.PublicBase)
 	if cfg.PublicBase == nil || err != nil || cfg.PublicBase.String() != siteBase.String() {
 		return siteConfig, errors.New("PUBLIC_BASE_URL must match the site gateway public base")
+	}
+	if siteConfig.ClientIPHeader == "" {
+		if cfg.SiteGatewayClientIPHeader != "" {
+			siteConfig.ClientIPHeader = cfg.SiteGatewayClientIPHeader
+		} else if cfg.AdminClientIPHeader != "" {
+			siteConfig.ClientIPHeader = cfg.AdminClientIPHeader
+		}
 	}
 	return siteConfig, nil
 }

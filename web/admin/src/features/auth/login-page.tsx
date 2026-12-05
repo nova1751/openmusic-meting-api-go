@@ -1,62 +1,79 @@
-import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
 import { CircleAlertIcon, MusicIcon } from 'lucide-react'
-import { useState } from 'react'
-import { useForm } from 'react-hook-form'
-import { z } from 'zod'
-import { FormField } from '@/components/form-field'
+import { type FormEvent, useId, useState } from 'react'
 import { ModeToggle } from '@/components/mode-toggle'
 import { OtpField } from '@/components/otp-field'
 import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
-import { Field, FieldGroup } from '@/components/ui/field'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { api } from '@/lib/api'
 import type { LoginRequest, LoginResponse, Session } from '@/lib/api-types'
 import { errorMessage } from '@/lib/utils'
 
-const schema = z.object({
-  username: z.string().trim().min(1, '请输入用户名'),
-  password: z.string().min(1, '请输入密码'),
-  code: z.string().trim(),
-})
-type Values = z.infer<typeof schema>
-
 const OTP_PATTERN = /^\d{6}$/
+
+interface FieldErrors {
+  username?: string
+  password?: string
+  code?: string
+  root?: string
+}
 
 interface LoginPageProps {
   onLogin: (session: Session) => void
 }
 
 export function LoginPage({ onLogin }: LoginPageProps) {
+  const baseId = useId()
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [code, setCode] = useState('')
   const [needsCode, setNeedsCode] = useState(false)
-  const form = useForm<Values>({
-    resolver: zodResolver(schema),
-    defaultValues: { username: '', password: '', code: '' },
-  })
+  const [errors, setErrors] = useState<FieldErrors>({})
+
   const login = useMutation({
     mutationFn: (body: LoginRequest) => api.post<LoginResponse>('/session', body),
   })
 
-  async function submit(values: Values) {
-    form.clearErrors('root')
-    if (needsCode && !OTP_PATTERN.test(values.code)) {
-      form.setError('code', { message: values.code ? '请输入 6 位数字验证码' : '请输入双重验证码' })
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const trimmedUser = username.trim()
+    const trimmedCode = code.trim()
+    const nextErrors: FieldErrors = {}
+    if (!trimmedUser) nextErrors.username = '请输入用户名'
+    if (!password) nextErrors.password = '请输入密码'
+    if (needsCode && !OTP_PATTERN.test(trimmedCode)) {
+      nextErrors.code = trimmedCode ? '请输入 6 位数字验证码' : '请输入双重验证码'
+    }
+    if (nextErrors.username || nextErrors.password || nextErrors.code) {
+      setErrors(nextErrors)
       return
     }
+    setErrors({})
     try {
-      const result = await login.mutateAsync({ ...values, code: values.code || undefined })
+      const result = await login.mutateAsync({
+        username: trimmedUser,
+        password,
+        code: trimmedCode || undefined,
+      })
       if (result.session) onLogin(result.session)
       else if (result.require2FA) setNeedsCode(true)
     } catch (cause) {
-      form.setError('root', { message: errorMessage(cause) })
+      setErrors({ root: errorMessage(cause) })
     }
   }
 
-  const rootError = form.formState.errors.root?.message
+  const userId = `${baseId}-username`
+  const passId = `${baseId}-password`
+  const codeId = `${baseId}-code`
+  const userErrId = `${userId}-error`
+  const passErrId = `${passId}-error`
+  const codeDescId = `${codeId}-description`
+  const codeErrId = `${codeId}-error`
 
   return (
     <main className="bg-muted/40 relative flex min-h-svh flex-col items-center justify-center p-6 md:p-10">
@@ -73,38 +90,76 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             <CardDescription>登录管理账号以继续 · OpenMusic Meting</CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={form.handleSubmit(submit)} noValidate>
+            <form onSubmit={handleSubmit} noValidate>
               <FieldGroup>
-                {rootError && (
+                {errors.root && (
                   <Alert variant="destructive">
                     <CircleAlertIcon />
-                    <AlertTitle className="line-clamp-none">{rootError}</AlertTitle>
+                    <AlertTitle className="line-clamp-none">{errors.root}</AlertTitle>
                   </Alert>
                 )}
-                <FormField control={form.control} name="username" label="用户名">
-                  {field => (
-                    <Input
-                      {...field}
-                      autoComplete="username"
+                <Field data-invalid={!!errors.username}>
+                  <FieldLabel htmlFor={userId}>用户名</FieldLabel>
+                  <Input
+                    id={userId}
+                    name="username"
+                    value={username}
+                    autoComplete="username"
+                    autoFocus
+                    aria-invalid={!!errors.username}
+                    aria-describedby={errors.username ? userErrId : undefined}
+                    onChange={event => {
+                      setUsername(event.target.value)
+                      if (errors.username || errors.root) {
+                        setErrors(prev => ({ ...prev, username: undefined, root: undefined }))
+                      }
+                      if (needsCode) {
+                        setNeedsCode(false)
+                        setCode('')
+                        setErrors(prev => ({ ...prev, code: undefined }))
+                      }
+                    }}
+                  />
+                  {errors.username && <FieldError id={userErrId} errors={[{ message: errors.username }]} />}
+                </Field>
+                <Field data-invalid={!!errors.password}>
+                  <FieldLabel htmlFor={passId}>密码</FieldLabel>
+                  <PasswordInput
+                    id={passId}
+                    name="password"
+                    value={password}
+                    autoComplete="current-password"
+                    aria-invalid={!!errors.password}
+                    aria-describedby={errors.password ? passErrId : undefined}
+                    onChange={event => {
+                      setPassword(event.target.value)
+                      if (errors.password || errors.root) {
+                        setErrors(prev => ({ ...prev, password: undefined, root: undefined }))
+                      }
+                    }}
+                  />
+                  {errors.password && <FieldError id={passErrId} errors={[{ message: errors.password }]} />}
+                </Field>
+                {needsCode && (
+                  <Field data-invalid={!!errors.code}>
+                    <FieldLabel htmlFor={codeId}>双重验证码</FieldLabel>
+                    <OtpField
+                      id={codeId}
+                      name="code"
+                      value={code}
                       autoFocus
-                      onChange={event => {
-                        field.onChange(event)
-                        if (needsCode) {
-                          setNeedsCode(false)
-                          form.setValue('code', '')
-                          form.clearErrors('code')
+                      aria-invalid={!!errors.code}
+                      aria-describedby={errors.code ? `${codeDescId} ${codeErrId}` : codeDescId}
+                      onChange={value => {
+                        setCode(value)
+                        if (errors.code || errors.root) {
+                          setErrors(prev => ({ ...prev, code: undefined, root: undefined }))
                         }
                       }}
                     />
-                  )}
-                </FormField>
-                <FormField control={form.control} name="password" label="密码">
-                  {field => <PasswordInput {...field} autoComplete="current-password" />}
-                </FormField>
-                {needsCode && (
-                  <FormField control={form.control} name="code" label="双重验证码" description="请输入验证器中的 6 位动态验证码">
-                    {field => <OtpField {...field} autoFocus />}
-                  </FormField>
+                    <FieldDescription id={codeDescId}>请输入验证器中的 6 位动态验证码</FieldDescription>
+                    {errors.code && <FieldError id={codeErrId} errors={[{ message: errors.code }]} />}
+                  </Field>
                 )}
                 <Field>
                   <Button type="submit" className="w-full" disabled={login.isPending}>

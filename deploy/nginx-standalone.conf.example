@@ -1,0 +1,69 @@
+# Mode A: Standalone Single-VPS Deployment with Nginx (No Cloudflare Worker required)
+# Replace music.example.com and TLS certificate paths with your own.
+#
+# In meting environment:
+#   PUBLIC_BASE_URL=https://music.example.com
+#   METING_NATIVE_ADMIN=true
+#   ADMIN_CLIENT_IP_HEADER=X-Real-IP
+#   SITE_GATEWAY_CLIENT_IP_HEADER=X-Real-IP
+#   METING_SITE_GATEWAY_CONFIG=/etc/openmusic-meting/site-gateway.json
+#   # Leave MUSIC_ORIGIN_SECRET unset for direct loopback reverse-proxy mode.
+
+limit_req_zone $binary_remote_addr zone=meting_api:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=meting_admin:5m rate=5r/s;
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name music.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name music.example.com;
+
+    ssl_certificate     /etc/letsencrypt/live/music.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/music.example.com/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    server_tokens off;
+
+    # Public lightweight client endpoint -> sitegateway (127.0.0.1:3358)
+    location = /api {
+        limit_req zone=meting_api burst=30 nodelay;
+        proxy_pass http://127.0.0.1:3358;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # Admin UI and Admin API -> main server (127.0.0.1:3357)
+    location /admin {
+        limit_req zone=meting_admin burst=20 nodelay;
+        # Optional perimeter Basic Auth (recommended when exposed publicly):
+        # auth_basic "Music administration";
+        # auth_basic_user_file /etc/nginx/.htpasswd-music-admin;
+        proxy_pass http://127.0.0.1:3357;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 60s;
+    }
+
+    location = /readyz {
+        allow 127.0.0.1;
+        deny all;
+        proxy_pass http://127.0.0.1:3357;
+    }
+
+    location / {
+        return 404;
+    }
+}
