@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { SendIcon } from 'lucide-react'
-import { useId } from 'react'
+import { useId, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { FormField } from '@/components/form-field'
 import { ResourceState } from '@/components/resource-state'
@@ -40,12 +40,17 @@ const WEBHOOK_PRESETS: { label: string; template: string }[] = [
   },
 ]
 
+function formatHeaders(headers: Record<string, string> | undefined): string {
+  const entries = headers ?? {}
+  return Object.keys(entries).length > 0 ? JSON.stringify(entries, null, 2) : '{}'
+}
+
 function toInput(config: Webhook): WebhookFormInput {
   return {
     enabled: config.enabled,
     url: config.url,
     contentType: config.contentType || 'application/json',
-    headers: JSON.stringify(config.headers ?? {}),
+    headers: formatHeaders(config.headers),
     bodyTemplate: config.bodyTemplate,
   }
 }
@@ -70,9 +75,11 @@ export function WebhookSettingsCard() {
 }
 
 function WebhookForm({ initial }: { initial: Webhook }) {
+  const templateRef = useRef<HTMLTextAreaElement | null>(null)
   const form = useForm<WebhookFormInput, unknown, WebhookFormOutput>({
     resolver: zodResolver(webhookSchema),
-    defaultValues: toInput(initial),
+    values: toInput(initial),
+    resetOptions: { keepDirtyValues: true },
   })
   const save = useApiMutation({
     mutationFn: (body: UpdateWebhookRequest) => api.patch<Webhook>('/webhook', body),
@@ -81,6 +88,7 @@ function WebhookForm({ initial }: { initial: Webhook }) {
     onSuccess: result => form.reset(toInput(result)),
   })
   const dirty = form.formState.isDirty
+  const hasSavedUrl = initial.url.trim() !== ''
   const hintId = useId()
   const test = useApiMutation({
     mutationFn: () => api.post('/webhook/test'),
@@ -93,7 +101,33 @@ function WebhookForm({ initial }: { initial: Webhook }) {
 
   function insertVar(variable: string) {
     const current = form.getValues('bodyTemplate')
-    form.setValue('bodyTemplate', current ? `${current}${variable}` : variable, { shouldDirty: true })
+    const el = templateRef.current
+    if (!current.trim()) {
+      const next = JSON.stringify({ text: variable }, null, 2)
+      form.setValue('bodyTemplate', next, { shouldDirty: true, shouldValidate: true })
+      return
+    }
+    const start = el?.selectionStart ?? current.length
+    const end = el?.selectionEnd ?? start
+    // If caret is at the very end outside a JSON object, insert before the last quote when possible.
+    let insertAt = start
+    let replaceEnd = end
+    if (start === end && start === current.length && current.trimEnd().endsWith('}')) {
+      const lastQuote = current.lastIndexOf('"')
+      if (lastQuote > 0) {
+        insertAt = lastQuote
+        replaceEnd = lastQuote
+      }
+    }
+    const next = `${current.slice(0, insertAt)}${variable}${current.slice(replaceEnd)}`
+    form.setValue('bodyTemplate', next, { shouldDirty: true, shouldValidate: true })
+    if (el) {
+      const cursor = insertAt + variable.length
+      requestAnimationFrame(() => {
+        el.focus()
+        el.setSelectionRange(cursor, cursor)
+      })
+    }
   }
 
   return (
@@ -125,11 +159,20 @@ function WebhookForm({ initial }: { initial: Webhook }) {
           control={form.control}
           name="bodyTemplate"
           label="消息模板 JSON"
-          description="留空时发送默认的 title / message / priority 字段"
+          description="留空时发送默认的 title / message / priority 字段；点击变量将在光标处插入"
         >
           {field => (
             <div className="flex flex-col gap-2">
-              <Textarea {...field} rows={3} className="font-mono text-xs" spellCheck={false} />
+              <Textarea
+                {...field}
+                ref={node => {
+                  field.ref(node)
+                  templateRef.current = node
+                }}
+                rows={4}
+                className="font-mono text-xs"
+                spellCheck={false}
+              />
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-muted-foreground">快捷模板：</span>
                 {WEBHOOK_PRESETS.map(preset => (
@@ -145,7 +188,7 @@ function WebhookForm({ initial }: { initial: Webhook }) {
                 ))}
               </div>
               <div className="flex flex-wrap items-center gap-1 text-xs">
-                <span className="text-muted-foreground">可用变量：</span>
+                <span className="text-muted-foreground">插入变量：</span>
                 {WEBHOOK_VARS.map(variable => (
                   <Button
                     key={variable}
@@ -171,15 +214,19 @@ function WebhookForm({ initial }: { initial: Webhook }) {
             type="button"
             variant="outline"
             onClick={() => test.mutate()}
-            // The server tests the saved settings, so unsaved edits would not be used.
-            disabled={test.isPending || dirty}
-            aria-describedby={dirty ? hintId : undefined}
+            // The server tests the saved settings, so unsaved edits or an empty saved URL cannot succeed.
+            disabled={test.isPending || dirty || !hasSavedUrl}
+            aria-describedby={dirty || !hasSavedUrl ? hintId : undefined}
           >
             {test.isPending ? <Spinner /> : <SendIcon />}
             发送测试通知
           </Button>
         </Field>
-        {dirty && <FieldDescription id={hintId}>测试使用已保存的设置，请先保存修改。</FieldDescription>}
+        {dirty ? (
+          <FieldDescription id={hintId}>测试使用已保存的设置，请先保存修改。</FieldDescription>
+        ) : !hasSavedUrl ? (
+          <FieldDescription id={hintId}>请先保存有效的 Webhook 地址后再发送测试通知。</FieldDescription>
+        ) : null}
       </FieldGroup>
     </form>
   )

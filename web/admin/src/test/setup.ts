@@ -20,6 +20,7 @@ window.matchMedia ??= (query: string) => ({
   removeListener: () => {},
   dispatchEvent: () => false,
 })
+window.scrollTo = () => {}
 
 afterEach(() => {
   cleanup()

@@ -86,7 +86,16 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	}
 	_ = file.Close()
 	query := url.Values{}
-	for _, pragma := range []string{"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(ON)", "temp_store(MEMORY)"} {
+	for _, pragma := range []string{
+		"busy_timeout(5000)",
+		"journal_mode(WAL)",
+		"synchronous(NORMAL)",
+		"foreign_keys(ON)",
+		"temp_store(MEMORY)",
+		"cache_size(-2000)",
+		"mmap_size(0)",
+		"journal_size_limit(16777216)",
+	} {
 		query.Add("_pragma", pragma)
 	}
 	// Write transactions take the lock up front instead of failing on upgrade.
@@ -95,7 +104,8 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: open database: %w", err)
 	}
-	db.SetMaxOpenConns(8)
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
 	db.SetConnMaxIdleTime(5 * time.Minute)
 	s := &Store{db: db, path: path, key: key, now: time.Now}
 	if err := s.migrate(ctx); err != nil {
@@ -113,7 +123,13 @@ func Open(ctx context.Context, path string, key []byte) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.db.ExecContext(ctx, "PRAGMA optimize")
+	_, _ = s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
+	return s.db.Close()
+}
 
 const keyCheckMeta = "credential_key_check"
 
@@ -240,11 +256,28 @@ func (s *Store) Empty(ctx context.Context) (bool, error) {
 }
 
 // Backup writes a consistent copy of the database to path, which must not exist.
+// The snapshot is created inside a private 0700 staging directory and chmodded
+// to 0600 before atomic rename so it is never world-readable.
 func (s *Store) Backup(ctx context.Context, path string) error {
-	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", path); err != nil {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("store: backup target already exists: %s", path)
+	}
+	stageDir, err := os.MkdirTemp(filepath.Dir(path), ".meting-backup-*")
+	if err != nil {
 		return err
 	}
-	return os.Chmod(path, 0o600)
+	defer os.RemoveAll(stageDir)
+	if err := os.Chmod(stageDir, 0o700); err != nil {
+		return err
+	}
+	stageFile := filepath.Join(stageDir, "snapshot.db")
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", stageFile); err != nil {
+		return err
+	}
+	if err := os.Chmod(stageFile, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(stageFile, path)
 }
 
 // DefaultPath is the database location inside a data directory.

@@ -210,13 +210,16 @@ func (c *Client) playlist(ctx context.Context, req music.Request) (music.Result,
 	if reply.Playlist == nil {
 		return music.Result{}, errors.New("netease playlist missing details")
 	}
-	ids := make([]numericID, 0, len(reply.Playlist.TrackIDs))
+	ids := make([]numericID, 0, min(len(reply.Playlist.TrackIDs), 10000))
 	for _, entry := range reply.Playlist.TrackIDs {
 		if entry.ID != "" {
 			ids = append(ids, entry.ID)
+			if len(ids) >= 10000 {
+				break
+			}
 		}
 	}
-	var songs []song
+	songs := make([]song, 0, len(ids))
 	for batch := range slices.Chunk(ids, 200) {
 		found, err := c.songDetails(ctx, batch, req.Cookie)
 		if err != nil {

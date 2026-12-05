@@ -173,6 +173,9 @@ func (c *Client) playWithProfile(ctx context.Context, cookie, hash string, album
 		attempted = true
 		registered, regErr := c.registerDevice(ctx, cookie, profile)
 		if regErr != nil {
+			if ctx.Err() != nil {
+				return music.Link{}, ctx.Err()
+			}
 			return music.Link{}, music.ErrVerificationRequired
 		}
 		cookie = registered

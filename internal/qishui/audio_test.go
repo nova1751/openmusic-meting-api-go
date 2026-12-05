@@ -93,4 +93,65 @@ func TestAudioDecryptAndRange(t *testing.T) {
 	if resp.Code != 403 || !strings.Contains(resp.Body.String(), "expired") {
 		t.Fatalf("expired token: %d", resp.Code)
 	}
+	audio.Close()
+}
+
+func TestAudioDiskCacheStreamsWithoutHeapDuplication(t *testing.T) {
+	key := []byte("synthetic-key-16")
+	iv := []byte("nonce-01")
+	plain := []byte("disk cached audio payload")
+	encrypted := bytes.Clone(plain)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := make([]byte, aes.BlockSize)
+	copy(initial, iv)
+	cipher.NewCTR(block, initial).XORKeyStream(encrypted, encrypted)
+
+	ftyp := boxBytes("ftyp", []byte("isom"))
+	mdat := boxBytes("mdat", encrypted)
+	stbl := boxBytes("stbl",
+		boxBytes("stsd", words(0, 1), boxBytes("enca", make([]byte, 28), boxBytes("sinf"))),
+		boxBytes("stsz", words(0, uint32(len(plain)), 1)),
+		boxBytes("stsc", words(0, 1, 1, 1, 1)),
+		boxBytes("stco", words(0, 1, uint32(len(ftyp)+8))),
+		boxBytes("senc", words(0, 1), iv))
+	source := bytes.Join([][]byte{ftyp, mdat, boxBytes("moov", boxBytes("trak", boxBytes("mdia", boxBytes("minf", stbl))))}, nil)
+
+	calls := 0
+	audio := NewAudio(&http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(source))}, nil
+	})})
+	defer audio.Close()
+	if err := audio.EnableDiskCache(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	params, err := audio.Issue(music.Link{URL: "https://fixture.douyinvod.com/disk", PlayAuth: hex.EncodeToString(key)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := "/audio/qishui?" + params.Encode()
+
+	first := httptest.NewRecorder()
+	audio.ServeHTTP(first, httptest.NewRequest(http.MethodGet, target, nil))
+	if first.Code != 200 || first.Header().Get("X-Qishui-Cache") != "miss" {
+		t.Fatalf("first fetch: code=%d cache=%q", first.Code, first.Header().Get("X-Qishui-Cache"))
+	}
+	audio.mu.Lock()
+	heapEntries := len(audio.cache)
+	audio.mu.Unlock()
+	if heapEntries != 0 {
+		t.Fatalf("disk-cached track should not duplicate into RAM cache: len=%d", heapEntries)
+	}
+
+	second := httptest.NewRecorder()
+	audio.ServeHTTP(second, httptest.NewRequest(http.MethodGet, target, nil))
+	if second.Code != 200 || second.Header().Get("X-Qishui-Cache") != "disk" || calls != 1 {
+		t.Fatalf("second fetch did not stream from disk: code=%d cache=%q calls=%d", second.Code, second.Header().Get("X-Qishui-Cache"), calls)
+	}
+	if !bytes.Equal(findBox(second.Body.Bytes(), 0, second.Body.Len(), "mdat").data, plain) {
+		t.Fatalf("disk streamed payload mismatch")
+	}
 }

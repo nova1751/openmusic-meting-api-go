@@ -3,13 +3,17 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
@@ -28,6 +32,7 @@ type loudnessEntry struct {
 type loudnessCache struct {
 	mu      sync.RWMutex
 	entries map[string]loudnessEntry
+	group   singleflight.Group
 }
 
 func (c *loudnessCache) get(key string) (map[string]float64, bool) {
@@ -37,32 +42,36 @@ func (c *loudnessCache) get(key string) (map[string]float64, bool) {
 	if !ok || time.Now().After(entry.expires) {
 		return nil, false
 	}
-	out := make(map[string]float64, len(entry.fields))
-	for k, v := range entry.fields {
-		out[k] = v
-	}
-	return out, true
+	return maps.Clone(entry.fields), true
 }
 
 func (c *loudnessCache) set(key string, fields map[string]float64) {
 	now := time.Now()
-	copied := make(map[string]float64, len(fields))
-	for k, v := range fields {
-		copied[k] = v
-	}
+	copied := maps.Clone(fields)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
 		c.entries = make(map[string]loudnessEntry, 64)
 	}
-	if len(c.entries) >= loudnessCacheLimit {
+	if _, exists := c.entries[key]; !exists && len(c.entries) >= loudnessCacheLimit {
 		for k, v := range c.entries {
 			if now.After(v.expires) {
 				delete(c.entries, k)
 			}
 		}
 		if len(c.entries) >= loudnessCacheLimit {
-			clear(c.entries)
+			type item struct {
+				key     string
+				expires time.Time
+			}
+			ordered := make([]item, 0, len(c.entries))
+			for k, v := range c.entries {
+				ordered = append(ordered, item{key: k, expires: v.expires})
+			}
+			sort.Slice(ordered, func(i, j int) bool { return ordered[i].expires.Before(ordered[j].expires) })
+			for _, victim := range ordered[:max(len(ordered)/2, 1)] {
+				delete(c.entries, victim.key)
+			}
 		}
 	}
 	c.entries[key] = loudnessEntry{fields: copied, expires: now.Add(loudnessCacheTTL)}
@@ -83,7 +92,9 @@ func (s *Server) wrapMedia(r *http.Request, platform string, link *music.Link) e
 }
 
 func (s *Server) augmentLoudness(r *http.Request, provider music.Provider, req music.Request, result *music.Result) {
-	if s.LoudnessURL == nil || s.LoudnessClient == nil {
+	// Skip when the provider already returned native loudness (NetEase/Kugou/Qishui)
+	// or for Qishui, whose /audio/qishui proxy requires OpenMusic auth headers.
+	if len(result.Link.Loudness) > 0 || req.Platform == "qishui" || s.LoudnessURL == nil || s.LoudnessClient == nil {
 		return
 	}
 	rawURL := s.LoudnessURL()
@@ -96,44 +107,58 @@ func (s *Server) augmentLoudness(r *http.Request, provider music.Provider, req m
 		result.Link.Loudness = cached
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	link := result.Link
-	if music.NormalizeQuality(req.Quality) != "standard" {
-		req.Quality = "standard"
-		if req.Cookie == "" {
-			req.Cookie = result.PlaybackCookie
+	initialLink := result.Link
+	probeReq := req
+	ch := s.loudness.group.DoChan(cacheKey, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		link := initialLink
+		if music.NormalizeQuality(probeReq.Quality) != "standard" {
+			probeReq.Quality = "standard"
+			if probeReq.Cookie == "" {
+				probeReq.Cookie = result.PlaybackCookie
+			}
+			standard, err := provider.Lookup(ctx, probeReq)
+			if err != nil {
+				return nil, err
+			}
+			link = standard.Link
 		}
-		standard, err := provider.Lookup(ctx, req)
-		if err != nil || s.wrapMedia(r, req.Platform, &standard.Link) != nil {
-			return
+		media, err := url.Parse(link.URL)
+		if err != nil || media.Hostname() == "" || (media.Scheme != "http" && media.Scheme != "https") {
+			return nil, errors.New("invalid media url")
 		}
-		link = standard.Link
-	}
-	media, err := url.Parse(link.URL)
-	if err != nil || media.Hostname() == "" || (media.Scheme != "http" && media.Scheme != "https") {
-		return
-	}
-	query := target.Query()
-	query.Set("id", req.ID)
-	query.Set("url", link.URL)
-	target.RawQuery = query.Encode()
-	var payload providerhttp.Object
-	if providerhttp.JSON(ctx, s.LoudnessClient, http.MethodGet, target.String(), nil, nil, &payload) != nil {
-		return
-	}
-	info := payload.Object("loudness")
-	fields := map[string]float64{}
-	for _, key := range []string{"gain", "peak"} {
-		if value := info.Text(key); value != "" {
-			n, err := strconv.ParseFloat(value, 64)
-			if err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
-				fields[key] = n
+		endpoint := *target
+		query := endpoint.Query()
+		query.Set("id", probeReq.ID)
+		query.Set("url", link.URL)
+		endpoint.RawQuery = query.Encode()
+		var payload providerhttp.Object
+		if err := providerhttp.JSON(ctx, s.LoudnessClient, http.MethodGet, endpoint.String(), nil, nil, &payload); err != nil {
+			return nil, err
+		}
+		info := payload.Object("loudness")
+		fields := map[string]float64{}
+		for _, key := range []string{"gain", "peak"} {
+			if value := info.Text(key); value != "" {
+				n, err := strconv.ParseFloat(value, 64)
+				if err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+					fields[key] = n
+				}
 			}
 		}
-	}
-	if len(fields) > 0 {
-		s.loudness.set(cacheKey, fields)
-		result.Link.Loudness = fields
+		if len(fields) > 0 {
+			s.loudness.set(cacheKey, fields)
+		}
+		return fields, nil
+	})
+	select {
+	case res := <-ch:
+		if res.Err == nil {
+			if fields, ok := res.Val.(map[string]float64); ok && len(fields) > 0 {
+				result.Link.Loudness = maps.Clone(fields)
+			}
+		}
+	case <-r.Context().Done():
 	}
 }

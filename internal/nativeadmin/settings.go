@@ -3,10 +3,12 @@ package nativeadmin
 import (
 	"errors"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 )
 
@@ -27,6 +29,9 @@ func serviceURL(raw string) (string, bool) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !providerhttp.AllowedServiceIP(ip) {
 		return "", false
 	}
 	return u.String(), true

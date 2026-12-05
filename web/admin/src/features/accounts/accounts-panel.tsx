@@ -54,13 +54,16 @@ export function AccountsPanel() {
   const openQR = (platform: QRPlatform = 'netease') =>
     setQRDialog(current => ({ open: true, platform, seq: current.seq + 1 }))
 
+  const defaultManualPlatform: Platform = filter === 'all' ? 'netease' : filter
+  const defaultQRPlatform: QRPlatform = filter === 'all' || filter === 'qishui' ? 'netease' : filter
+
   const actions = (compact: boolean) => (
     <>
-      <Button size="sm" variant="outline" onClick={() => openManual('netease')}>
+      <Button size="sm" variant="outline" onClick={() => openManual(defaultManualPlatform)}>
         <PlusIcon />
         <span className={cn(compact && 'max-sm:sr-only')}>手动添加</span>
       </Button>
-      <Button size="sm" onClick={() => openQR('netease')}>
+      <Button size="sm" onClick={() => openQR(defaultQRPlatform)}>
         <QrCodeIcon />
         <span className={cn(compact && 'max-sm:sr-only')}>扫码登录</span>
       </Button>
@@ -92,8 +95,8 @@ export function AccountsPanel() {
         description={description}
         actions={
           <>
-            <IconButton label="刷新" onClick={refresh}>
-              <RefreshCwIcon />
+            <IconButton label="刷新" onClick={refresh} disabled={accounts.isFetching}>
+              <RefreshCwIcon className={cn(accounts.isFetching && 'animate-spin')} />
             </IconButton>
             {actions(true)}
           </>
@@ -215,7 +218,11 @@ export function AccountsPanel() {
             empty={{
               icon: MusicIcon,
               title: query ? '没有匹配的账号' : `暂无${filter === 'all' ? '' : platformLabel(filter)}账号`,
-              description: query ? '请尝试更换关键词或清除筛选。' : '可以通过上方“手动添加”或“扫码登录”添加该平台账号。',
+              description: query
+                ? '请尝试更换关键词或清除筛选。'
+                : filter === 'qishui'
+                  ? '请通过上方“手动添加”按本机 Chrome 引导粘贴汽水 Cookie。'
+                  : '可以通过上方“手动添加”或“扫码登录”添加该平台账号。',
               action: (
                 <Button
                   size="sm"

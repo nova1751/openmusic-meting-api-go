@@ -36,15 +36,63 @@ func webhookFrom(v store.Settings) webhookConfig {
 		Headers: v.WebhookHeaders, BodyTemplate: v.WebhookBodyTemplate}
 }
 
-var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
-var metadataIPv6 = netip.MustParseAddr("fd00:ec2::254")
+var (
+	// alwaysBlockedWebhookPrefixes covers non-routable, link-local, metadata, and translation ranges.
+	alwaysBlockedWebhookPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("fd00:ec2::254/128"), // AWS IMDSv2 IPv6
+		netip.MustParsePrefix("64:ff9b::/96"),      // NAT64 well-known
+		netip.MustParsePrefix("64:ff9b:1::/48"),    // NAT64 local-use
+		netip.MustParsePrefix("::ffff:0:0:0/96"),   // IPv4-translated
+		netip.MustParsePrefix("100::/64"),          // Discard-only
+		netip.MustParsePrefix("2001::/32"),         // Teredo
+		netip.MustParsePrefix("2002::/16"),         // 6to4
+	}
+	// privateWebhookPrefixes covers private/CGNAT/reserved ranges blocked unless ALLOW_PRIVATE_WEBHOOK=1.
+	privateWebhookPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("fc00::/7"),
+		netip.MustParsePrefix("2001:db8::/32"),
+	}
+)
 
 func webhookIP(ip netip.Addr, allowPrivate bool) bool {
 	ip = ip.Unmap()
-	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip == metadataIPv6 {
+	if !ip.IsValid() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return false
 	}
-	return allowPrivate || ip.IsGlobalUnicast() && !ip.IsPrivate() && !sharedIPv4.Contains(ip)
+	if ip.IsLoopback() {
+		return allowPrivate && os.Getenv("ALLOW_LOOPBACK_WEBHOOK") == "1"
+	}
+	for _, prefix := range alwaysBlockedWebhookPrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	if allowPrivate {
+		return true
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	for _, prefix := range privateWebhookPrefixes {
+		if prefix.Contains(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateWebhookURL(address string) (*url.URL, error) {
@@ -160,7 +208,7 @@ func sendWebhook(ctx context.Context, config webhookConfig, event notification) 
 	client := &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
-		return err
+		return sanitizeURLError(u, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -169,14 +217,66 @@ func sendWebhook(ctx context.Context, config webhookConfig, event notification) 
 	return nil
 }
 
+// sanitizeURLError strips paths and query parameters from *url.Error so webhook
+// tokens embedded in URLs are never written to application logs.
+func sanitizeURLError(target *url.URL, err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		cause := urlErr.Unwrap()
+		if target != nil {
+			return fmt.Errorf("webhook %s://%s: %w", target.Scheme, target.Host, cause)
+		}
+		return fmt.Errorf("webhook request failed: %w", cause)
+	}
+	return err
+}
+
+func validWebhookHeaderName(name string) bool {
+	if name == "" || len(name) > 128 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func forbiddenWebhookHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "cookie", "host", "content-length", "transfer-encoding", "connection", "proxy-authorization":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateWebhookHeaders(headers map[string]string) error {
+	if len(headers) > 32 {
+		return errors.New("too many webhook headers")
+	}
+	for key, value := range headers {
+		if !validWebhookHeaderName(key) || forbiddenWebhookHeader(key) {
+			return errors.New("invalid or forbidden webhook header name")
+		}
+		if len(value) > 2048 || strings.ContainsAny(value, "\r\n\x00") {
+			return errors.New("invalid webhook header value")
+		}
+	}
+	return nil
+}
+
 func configuredHeaders(config map[string]string) http.Header {
 	values := make(http.Header)
 	for key, value := range config {
-		switch strings.ToLower(key) {
-		case "cookie", "host", "content-length", "transfer-encoding", "connection", "proxy-authorization":
+		if !validWebhookHeaderName(key) || forbiddenWebhookHeader(key) {
 			continue
 		}
-		if !strings.ContainsAny(value, "\r\n") {
+		if !strings.ContainsAny(value, "\r\n\x00") {
 			values.Set(key, value)
 		}
 	}
@@ -225,6 +325,12 @@ func (a *Admin) updateWebhook(w http.ResponseWriter, r *http.Request, _ *session
 	if input.ContentType != nil && (len(*input.ContentType) > 128 || strings.ContainsAny(*input.ContentType, "\r\n")) {
 		writeError(w, http.StatusBadRequest, "Content-Type 无效")
 		return
+	}
+	if input.Headers != nil {
+		if err := validateWebhookHeaders(*input.Headers); err != nil {
+			writeError(w, http.StatusBadRequest, "Webhook 请求头无效或包含受限字段")
+			return
+		}
 	}
 	v, err := a.Store.UpdateSettings(r.Context(), func(v *store.Settings) error {
 		if input.Enabled != nil {

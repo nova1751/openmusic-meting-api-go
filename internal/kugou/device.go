@@ -132,11 +132,29 @@ func (c *Client) registerDevice(ctx context.Context, cookie string, profile prof
 	if cached := c.cachedDevice(cookie, profile); validDFID(cached) {
 		return cached, nil
 	}
+	mid := deviceMID(cookie)
+	key := sha256.Sum256([]byte(profile.appID + "\x00" + mid + "\x00" + providerhttp.CookieValue(cookie, "userid") + "\x00" + providerhttp.CookieValue(cookie, "token")))
+	ch := c.regGroup.DoChan(hex.EncodeToString(key[:]), func() (any, error) {
+		regCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		return c.registerDeviceOnce(regCtx, cookie, profile, mid, key)
+	})
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return setCookieField(cookie, "dfid", res.Val.(string)), nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func (c *Client) registerDeviceOnce(ctx context.Context, cookie string, profile profile, mid string, key [32]byte) (string, error) {
 	salt, portrait, payload, err := prepareRegistration(cookie, profile)
 	if err != nil {
 		return "", err
 	}
-	mid := deviceMID(cookie)
 	params := map[string]string{"part": "1", "platid": "1", "p": portrait, "dfid": "-", "mid": mid, "uuid": "-",
 		"appid": profile.appID, "clientver": profile.version, "clienttime": strconv.FormatInt(time.Now().Unix(), 10)}
 	for _, name := range []string{"token", "userid"} {
@@ -163,10 +181,11 @@ func (c *Client) registerDevice(ctx context.Context, cookie string, profile prof
 	if err != nil {
 		return "", err
 	}
-	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		providerhttp.DrainAndClose(response.Body)
 		return "", errors.New("Kugou device registration returned a non-success status")
 	}
+	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 	if err != nil || len(data) == 0 || len(data)%aes.BlockSize != 0 {
 		return "", errors.New("invalid Kugou device response")
@@ -185,7 +204,6 @@ func (c *Client) registerDevice(ctx context.Context, cookie string, profile prof
 	if err != nil || reply.Int("status") != 1 || dfid == "" || dfid == "-" || strings.ContainsAny(dfid, ";\r\n") {
 		return "", errors.New("Kugou did not provide a device identity")
 	}
-	key := sha256.Sum256([]byte(profile.appID + "\x00" + mid + "\x00" + providerhttp.CookieValue(cookie, "userid") + "\x00" + providerhttp.CookieValue(cookie, "token")))
 	c.deviceMu.Lock()
 	if len(c.devices) >= 128 {
 		for candidate := range c.devices {
@@ -195,5 +213,5 @@ func (c *Client) registerDevice(ctx context.Context, cookie string, profile prof
 	}
 	c.devices[key] = deviceEntry{dfid: dfid, expires: time.Now().Add(6 * time.Hour)}
 	c.deviceMu.Unlock()
-	return setCookieField(cookie, "dfid", dfid), nil
+	return dfid, nil
 }

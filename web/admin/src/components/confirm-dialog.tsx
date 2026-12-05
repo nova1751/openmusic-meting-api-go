@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -13,12 +13,19 @@ import { ConfirmContext, type Confirm, type ConfirmOptions } from '@/hooks/use-c
 
 /** Promise-based confirmation for destructive actions. */
 export function ConfirmProvider({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false)
   const [options, setOptions] = useState<ConfirmOptions>()
   const resolver = useRef<(value: boolean) => void>(undefined)
+
+  useEffect(() => () => {
+    resolver.current?.(false)
+    resolver.current = undefined
+  }, [])
 
   const confirm = useCallback<Confirm>(next => {
     resolver.current?.(false)
     setOptions(next)
+    setOpen(true)
     return new Promise(resolve => {
       resolver.current = resolve
     })
@@ -27,13 +34,13 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const settle = (value: boolean) => {
     resolver.current?.(value)
     resolver.current = undefined
-    setOptions(undefined)
+    setOpen(false)
   }
 
   return (
     <ConfirmContext.Provider value={confirm}>
       {children}
-      <AlertDialog open={options !== undefined} onOpenChange={open => !open && settle(false)}>
+      <AlertDialog open={open} onOpenChange={next => !next && settle(false)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{options?.title}</AlertDialogTitle>

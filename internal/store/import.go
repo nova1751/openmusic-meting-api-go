@@ -61,7 +61,7 @@ func (s *Store) Import(ctx context.Context, snap Snapshot) error {
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		for i := range snap.Users {
-			if err := insertUser(ctx, tx, &snap.Users[i]); err != nil {
+			if err := insertUser(ctx, tx, s.key, &snap.Users[i]); err != nil {
 				return err
 			}
 		}
@@ -94,7 +94,7 @@ func (s *Store) Import(ctx context.Context, snap Snapshot) error {
 				return err
 			}
 		}
-		if err := writeSettings(ctx, tx, snap.Settings); err != nil {
+		if err := writeSettings(ctx, tx, s.key, snap.Settings); err != nil {
 			return err
 		}
 		for _, e := range snap.MonitorEvents {

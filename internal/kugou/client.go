@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
@@ -41,6 +43,7 @@ type Client struct {
 	guid     string
 	deviceMu sync.Mutex
 	devices  map[[32]byte]deviceEntry
+	regGroup singleflight.Group
 }
 
 func New(client *http.Client) *Client {

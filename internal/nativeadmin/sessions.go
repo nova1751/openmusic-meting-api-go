@@ -10,15 +10,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
 
 const (
-	sessionCookie   = "openmusic_admin"
-	sessionLifetime = 12 * time.Hour
-	maxSessions     = 32
+	sessionCookie      = "openmusic_admin"
+	sessionCookiePath  = "/admin/api"
+	legacyCookiePath   = "/admin"
+	sessionLifetime    = 12 * time.Hour
+	maxSessions        = 64
+	maxSessionsPerUser = 8
 )
 
 var errTooManySessions = errors.New("too many sessions")
@@ -30,6 +34,7 @@ type session struct {
 	username string
 	role     string
 	csrf     string
+	created  time.Time
 	expires  time.Time
 
 	// mu guards the interactive login state below.
@@ -79,7 +84,30 @@ func equal(a, b string) bool {
 	return subtle.ConstantTimeCompare(x[:], y[:]) == 1
 }
 
-// create starts a session and sets its cookie on w.
+func setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: token, Path: sessionCookiePath,
+		MaxAge: int(sessionLifetime.Seconds()), Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+	// Clear any legacy Path=/admin cookie from older releases so browsers never send duplicate cookies.
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Path: legacyCookiePath, MaxAge: -1,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+	})
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+	for _, p := range []string{sessionCookiePath, legacyCookiePath} {
+		http.SetCookie(w, &http.Cookie{
+			Name: sessionCookie, Path: p, MaxAge: -1,
+			Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		})
+	}
+}
+
+// create starts a session and sets its cookie on w. Per-user eviction keeps a
+// single account bounded, and non-admin eviction prevents low-privilege users
+// from starving administrator logins.
 func (st *sessionStore) create(w http.ResponseWriter, username, role string) (*session, error) {
 	token, err := randomToken(32)
 	if err != nil {
@@ -89,57 +117,108 @@ func (st *sessionStore) create(w http.ResponseWriter, username, role string) (*s
 	if err != nil {
 		return nil, err
 	}
-	s := &session{key: sha256.Sum256([]byte(token)), username: username, role: role, csrf: csrf, expires: time.Now().Add(sessionLifetime)}
+	now := time.Now()
+	s := &session{
+		key: sha256.Sum256([]byte(token)), username: username, role: role, csrf: csrf,
+		created: now, expires: now.Add(sessionLifetime),
+	}
+	var evicted []*session
 	st.mu.Lock()
 	for key, other := range st.byKey {
-		if time.Now().After(other.expires) {
+		if now.After(other.expires) {
 			delete(st.byKey, key)
-			go other.close()
+			evicted = append(evicted, other)
 		}
 	}
+	// Cap sessions per user by evicting that user's oldest session(s).
+	for {
+		var count int
+		var oldestKey [32]byte
+		var oldest *session
+		for key, other := range st.byKey {
+			if other.username != username {
+				continue
+			}
+			count++
+			if oldest == nil || other.created.Before(oldest.created) {
+				oldest, oldestKey = other, key
+			}
+		}
+		if count < maxSessionsPerUser || oldest == nil {
+			break
+		}
+		delete(st.byKey, oldestKey)
+		evicted = append(evicted, oldest)
+	}
 	if len(st.byKey) >= maxSessions {
-		st.mu.Unlock()
-		return nil, errTooManySessions
+		// Evict the oldest non-admin session first so regular users cannot lock out admins.
+		var victimKey [32]byte
+		var victim *session
+		for key, other := range st.byKey {
+			if other.role == string(adminapi.RoleAdmin) {
+				continue
+			}
+			if victim == nil || other.created.Before(victim.created) {
+				victim, victimKey = other, key
+			}
+		}
+		if victim != nil && (role == string(adminapi.RoleAdmin) || victim.role != string(adminapi.RoleAdmin)) {
+			delete(st.byKey, victimKey)
+			evicted = append(evicted, victim)
+		} else {
+			st.mu.Unlock()
+			for _, other := range evicted {
+				go other.close()
+			}
+			return nil, errTooManySessions
+		}
 	}
 	st.byKey[s.key] = s
 	st.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/admin", MaxAge: int(sessionLifetime.Seconds()),
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	for _, other := range evicted {
+		go other.close()
+	}
+	setSessionCookie(w, token)
 	return s, nil
 }
 
 func (st *sessionStore) fromRequest(r *http.Request) *session {
-	cookie, err := r.Cookie(sessionCookie)
-	if err != nil || len(cookie.Value) != 43 {
+	cookies := r.CookiesNamed(sessionCookie)
+	if len(cookies) == 0 {
 		return nil
 	}
-	key := sha256.Sum256([]byte(cookie.Value))
 	now := time.Now()
-	st.mu.RLock()
-	s := st.byKey[key]
-	if s == nil {
+	for _, cookie := range cookies {
+		if len(cookie.Value) != 43 {
+			continue
+		}
+		key := sha256.Sum256([]byte(cookie.Value))
+		st.mu.RLock()
+		s := st.byKey[key]
+		if s == nil {
+			st.mu.RUnlock()
+			continue
+		}
+		if now.Before(s.expires) {
+			st.mu.RUnlock()
+			return s
+		}
 		st.mu.RUnlock()
-		return nil
-	}
-	if now.Before(s.expires) {
-		st.mu.RUnlock()
-		return s
-	}
-	st.mu.RUnlock()
 
-	st.mu.Lock()
-	s = st.byKey[key]
-	var expired *session
-	if s != nil && !time.Now().Before(s.expires) {
-		delete(st.byKey, key)
-		expired = s
-	}
-	st.mu.Unlock()
-	if expired != nil {
-		go expired.close()
-	}
-	if expired == nil && s != nil {
-		return s
+		st.mu.Lock()
+		s = st.byKey[key]
+		var expired *session
+		if s != nil && !time.Now().Before(s.expires) {
+			delete(st.byKey, key)
+			expired = s
+		}
+		st.mu.Unlock()
+		if expired != nil {
+			go expired.close()
+		}
+		if expired == nil && s != nil {
+			return s
+		}
 	}
 	return nil
 }
@@ -156,7 +235,7 @@ func (st *sessionStore) end(w http.ResponseWriter, s *session) {
 	delete(st.byKey, s.key)
 	st.mu.Unlock()
 	s.close()
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/admin", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	clearSessionCookie(w)
 }
 
 // revoke ends every session of username except keep (which may be nil).
@@ -186,10 +265,13 @@ func (st *sessionStore) replace(w http.ResponseWriter, oldUsername, newUsername,
 	if err != nil {
 		return nil, err
 	}
-	next := &session{key: sha256.Sum256([]byte(token)), username: newUsername, role: role, csrf: csrf, expires: time.Now().Add(sessionLifetime)}
+	now := time.Now()
+	next := &session{
+		key: sha256.Sum256([]byte(token)), username: newUsername, role: role, csrf: csrf,
+		created: now, expires: now.Add(sessionLifetime),
+	}
 	st.mu.Lock()
 	var ended []*session
-	now := time.Now()
 	for key, other := range st.byKey {
 		if other.username == oldUsername || now.After(other.expires) {
 			delete(st.byKey, key)
@@ -201,7 +283,20 @@ func (st *sessionStore) replace(w http.ResponseWriter, oldUsername, newUsername,
 	for _, other := range ended {
 		other.close()
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/admin", MaxAge: int(sessionLifetime.Seconds()),
-		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	setSessionCookie(w, token)
 	return next, nil
+}
+
+// closeAll revokes every active session and releases pending QR listeners on shutdown.
+func (st *sessionStore) closeAll() {
+	st.mu.Lock()
+	ended := make([]*session, 0, len(st.byKey))
+	for key, s := range st.byKey {
+		delete(st.byKey, key)
+		ended = append(ended, s)
+	}
+	st.mu.Unlock()
+	for _, s := range ended {
+		s.close()
+	}
 }

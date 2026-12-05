@@ -1,7 +1,6 @@
 import { QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { ConfirmProvider } from '@/components/confirm-dialog'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Button } from '@/components/ui/button'
@@ -24,13 +23,11 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <TooltipProvider>
-          <ConfirmProvider>
-            <ErrorBoundary fullScreen>
-              <Suspense fallback={<Loading />}>
-                <Root />
-              </Suspense>
-            </ErrorBoundary>
-          </ConfirmProvider>
+          <ErrorBoundary fullScreen>
+            <Suspense fallback={<Loading />}>
+              <Root />
+            </Suspense>
+          </ErrorBoundary>
           <Toaster position="bottom-right" />
         </TooltipProvider>
       </ThemeProvider>
@@ -41,6 +38,7 @@ export function App() {
 function Root() {
   const queryClient = useQueryClient()
   const { data: session, error, refetch } = useQuery(queries.session())
+  const loggingOut = useRef(false)
 
   useEffect(() => {
     setCsrfToken(session?.csrf ?? '')
@@ -69,6 +67,8 @@ function Root() {
   }, [session, signOut])
 
   const logout = useCallback(async () => {
+    if (loggingOut.current) return
+    loggingOut.current = true
     // Signing out anyway, so an already expired session is not worth reporting.
     setUnauthorizedHandler(undefined)
     try {
@@ -76,6 +76,8 @@ function Root() {
     } catch (cause) {
       // The session is discarded locally either way; the server expires it too.
       if (!(cause instanceof ApiError && cause.status === 401)) console.warn('logout request failed', cause)
+    } finally {
+      loggingOut.current = false
     }
     signOut()
     toast.success('已退出登录')

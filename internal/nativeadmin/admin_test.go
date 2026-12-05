@@ -186,8 +186,10 @@ func TestOrdinaryUserAndTwoFactor(t *testing.T) {
 	setup := decode[adminapi.TwoFactorSetup](t, guest.do(http.MethodPost, "/admin/api/profile/2fa/setup", nil))
 	expect(t, guest.do(http.MethodGet, "/admin/api/profile/2fa/qr", nil), http.StatusOK)
 	expect(t, guest.do(http.MethodPost, "/admin/api/profile/2fa/enable", adminapi.EnableTwoFactorRequest{Code: "000000"}), http.StatusBadRequest)
+	expect(t, guest.do(http.MethodPost, "/admin/api/profile/2fa/enable", adminapi.EnableTwoFactorRequest{Password: "wrong-password", Code: "000000"}), http.StatusForbidden)
+	expect(t, guest.do(http.MethodPost, "/admin/api/profile/2fa/enable", adminapi.EnableTwoFactorRequest{Password: "guest-password", Code: "000000"}), http.StatusBadRequest)
 	// Enabling consumes the current step, so the next login needs a later code.
-	expect(t, guest.do(http.MethodPost, "/admin/api/profile/2fa/enable", adminapi.EnableTwoFactorRequest{Code: totpCode(setup.Secret, time.Now().Add(-30*time.Second))}), http.StatusNoContent)
+	expect(t, guest.do(http.MethodPost, "/admin/api/profile/2fa/enable", adminapi.EnableTwoFactorRequest{Password: "guest-password", Code: totpCode(setup.Secret, time.Now().Add(-30*time.Second))}), http.StatusNoContent)
 
 	anonymous := &client{t: t, admin: admin}
 	needCode := decode[adminapi.LoginResponse](t, anonymous.do(http.MethodPost, "/admin/api/session", adminapi.LoginRequest{Username: "guest", Password: "guest-password"}))
@@ -208,7 +210,7 @@ func TestUsersKeepAnAdministrator(t *testing.T) {
 	root := login(t, admin, "admin", "local-fixture-password", "")
 	expect(t, root.do(http.MethodPatch, "/admin/api/users/admin", map[string]string{"role": "user"}), http.StatusBadRequest)
 	expect(t, root.do(http.MethodDelete, "/admin/api/users/admin", nil), http.StatusBadRequest)
-	expect(t, root.do(http.MethodPatch, "/admin/api/users/admin", map[string]string{"password": "another-password"}), http.StatusOK)
+	expect(t, root.do(http.MethodPatch, "/admin/api/users/admin", map[string]string{"password": "another-password"}), http.StatusBadRequest)
 	expect(t, root.do(http.MethodGet, "/admin/api/session", nil), http.StatusOK)
 
 	expect(t, root.do(http.MethodPost, "/admin/api/users", adminapi.CreateUserRequest{Username: "second", Password: "second-password", Role: adminapi.RoleAdmin}), http.StatusCreated)

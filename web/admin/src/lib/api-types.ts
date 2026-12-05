@@ -63,6 +63,7 @@ export interface TwoFactorSetup {
   secret: string;
 }
 export interface EnableTwoFactorRequest {
+  password: string;
   code: string;
 }
 export interface DisableTwoFactorRequest {

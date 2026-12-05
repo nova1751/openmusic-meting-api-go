@@ -36,10 +36,14 @@ for os in linux darwin windows; do
         mkdir -p -- "$stage/docs"
         cp docs/IMPLEMENTATION.md docs/MIGRATE_NODE_TO_GO.md docs/site-gateway.example.json "$stage/docs/"
         if [[ "$os" == windows ]]; then
-            (cd -- "$build_dir" && zip -qr "$output_dir/$name.zip" "$name")
+            (cd -- "$build_dir" && zip -qrX "$output_dir/$name.zip" "$name")
             assets+=("$name.zip")
         else
-            tar -C "$build_dir" -czf "$output_dir/$name.tar.gz" "$name"
+            if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+                tar -C "$build_dir" --sort=name --mtime="@${SOURCE_DATE_EPOCH:-0}" --owner=0 --group=0 --numeric-owner -cf - "$name" | gzip -n > "$output_dir/$name.tar.gz"
+            else
+                tar -C "$build_dir" -cf - "$name" | gzip -n > "$output_dir/$name.tar.gz"
+            fi
             assets+=("$name.tar.gz")
         fi
     done

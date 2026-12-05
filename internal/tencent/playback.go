@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 type audioQuality struct {
@@ -37,7 +38,7 @@ func cookieField(cookie, name string) string {
 
 func allowedAudioURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Hostname() == "" {
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Hostname() == "" {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
@@ -67,7 +68,7 @@ func (c *Client) playable(ctx context.Context, address string) bool {
 	if err != nil {
 		return false
 	}
-	defer response.Body.Close()
+	defer providerhttp.DrainAndClose(response.Body)
 	return response.StatusCode == http.StatusOK || response.StatusCode == http.StatusPartialContent
 }
 
@@ -137,6 +138,10 @@ func (c *Client) playback(ctx context.Context, req music.Request) (music.Result,
 			lastErr = err
 			continue
 		}
+		if result.Code == 1000 || result.Code == 104400 || result.Code == 104401 ||
+			result.Req.Code == 1000 || result.Req.Code == 104400 || result.Req.Code == 104401 {
+			return music.Result{}, music.ErrAccountInvalid
+		}
 		verification := result.Code == 104009 || result.Req.Code == 104009 || result.Req.Data.RetCode == 104009
 		infoExists := len(result.Req.Data.Info) > 0
 		missing := !infoExists
@@ -156,6 +161,9 @@ func (c *Client) playback(ctx context.Context, req music.Request) (music.Result,
 			continue
 		}
 		for _, domain := range result.Req.Data.SIP {
+			if ctx.Err() != nil {
+				return music.Result{}, ctx.Err()
+			}
 			base, err := url.Parse(strings.Replace(domain, "http://", "https://", 1))
 			if err != nil || !allowedAudioURL(base.String()) {
 				continue

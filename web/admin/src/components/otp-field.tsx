@@ -1,8 +1,10 @@
 import { REGEXP_ONLY_DIGITS } from 'input-otp'
+import type { Ref } from 'react'
 import { InputOTP, InputOTPGroup, InputOTPSeparator, InputOTPSlot } from '@/components/ui/input-otp'
 import { cspNonce } from '@/lib/nonce'
 
 interface OtpFieldProps {
+  ref?: Ref<HTMLInputElement>
   id?: string
   name?: string
   value: string
@@ -11,12 +13,25 @@ interface OtpFieldProps {
   autoFocus?: boolean
   disabled?: boolean
   'aria-invalid'?: boolean
+  'aria-describedby'?: string
 }
 
 /** 6-digit TOTP input built with shadcn InputOTP and CSP-nonce safe styling. */
-export function OtpField({ id, name, value, onChange, onBlur, autoFocus, disabled, 'aria-invalid': ariaInvalid }: OtpFieldProps) {
+export function OtpField({
+  ref,
+  id,
+  name,
+  value,
+  onChange,
+  onBlur,
+  autoFocus,
+  disabled,
+  'aria-invalid': ariaInvalid,
+  'aria-describedby': ariaDescribedBy,
+}: OtpFieldProps) {
   return (
     <InputOTP
+      ref={ref}
       id={id}
       name={name}
       value={value}
@@ -25,6 +40,7 @@ export function OtpField({ id, name, value, onChange, onBlur, autoFocus, disable
       autoFocus={autoFocus}
       disabled={disabled}
       aria-invalid={ariaInvalid}
+      aria-describedby={ariaDescribedBy}
       maxLength={6}
       pattern={REGEXP_ONLY_DIGITS}
       inputMode="numeric"

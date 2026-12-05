@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -315,5 +316,55 @@ func TestPlaybackSkipsUndecryptableAccounts(t *testing.T) {
 	}
 	if len(accounts["netease"]) != 1 || len(accounts["tencent"]) != 0 {
 		t.Fatalf("accounts %+v", accounts)
+	}
+}
+
+func TestSecretsSealedAtRestAndLegacyReadable(t *testing.T) {
+	ctx := context.Background()
+	s := openTest(t)
+	if _, err := s.CreateUser(ctx, User{Username: "alice", Role: "admin", PasswordHash: "h", TOTPSecret: "JBSWY3DPEHPK3PXP"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateSettings(ctx, func(v *Settings) error {
+		v.WebhookURL = "https://hooks.example/secret?token=abc"
+		v.WebhookHeaders = map[string]string{"Authorization": "Bearer secret-token"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var rawTOTP, rawURL, rawHeaders string
+	if err := s.db.QueryRowContext(ctx, "SELECT totp_secret FROM users WHERE username = 'alice'").Scan(&rawTOTP); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRowContext(ctx, "SELECT webhook_url, webhook_headers FROM settings WHERE id = 1").Scan(&rawURL, &rawHeaders); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(rawTOTP, sealedPrefix) || !strings.HasPrefix(rawURL, sealedPrefix) || !strings.Contains(rawHeaders, sealedPrefix) {
+		t.Fatalf("expected sealed secrets in SQLite: totp=%q url=%q headers=%q", rawTOTP, rawURL, rawHeaders)
+	}
+	if strings.Contains(rawTOTP+rawURL+rawHeaders, "JBSWY3DPEHPK3PXP") || strings.Contains(rawURL+rawHeaders, "secret-token") {
+		t.Fatalf("plaintext secret leaked in raw SQLite rows")
+	}
+	u, err := s.User(ctx, "alice")
+	if err != nil || u.TOTPSecret != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("unsealed user: %+v %v", u, err)
+	}
+	// Legacy plaintext rows remain readable without migration.
+	if _, err := s.db.ExecContext(ctx, `UPDATE users SET totp_secret = 'LEGACYSECRET' WHERE username = 'alice'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE settings SET webhook_url = 'https://legacy.example', webhook_headers = '{"X-Old":"1"}' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reloadSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	u, err = s.User(ctx, "alice")
+	if err != nil || u.TOTPSecret != "LEGACYSECRET" {
+		t.Fatalf("legacy TOTP read failed: %+v %v", u, err)
+	}
+	cfg := s.Settings()
+	if cfg.WebhookURL != "https://legacy.example" || cfg.WebhookHeaders["X-Old"] != "1" {
+		t.Fatalf("legacy settings read failed: %+v", cfg)
 	}
 }

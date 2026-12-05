@@ -9,7 +9,8 @@ import {
   UsersIcon,
   type LucideIcon,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { ConfirmProvider } from '@/components/confirm-dialog'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { ModeToggle } from '@/components/mode-toggle'
 import { PanelSkeleton } from '@/components/panel-skeleton'
@@ -42,17 +43,18 @@ import {
   SidebarTrigger,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { AccountsPanel } from '@/features/accounts/accounts-panel'
-import { MonitorPanel } from '@/features/monitor/monitor-panel'
 import { useMonitorCompletion } from '@/features/monitor/use-monitor-completion'
 import { type NavSection, OverviewPanel } from '@/features/overview/overview-panel'
-import { SecurityPanel } from '@/features/security/security-panel'
-import { SettingsPanel } from '@/features/settings/settings-panel'
-import { TokensPanel } from '@/features/tokens/tokens-panel'
 import { UserMenu } from '@/features/user-menu'
-import { UsersPanel } from '@/features/users/users-panel'
 import type { Session } from '@/lib/api-types'
 import { queries } from '@/lib/queries'
+
+const AccountsPanel = lazy(() => import('@/features/accounts/accounts-panel').then(m => ({ default: m.AccountsPanel })))
+const TokensPanel = lazy(() => import('@/features/tokens/tokens-panel').then(m => ({ default: m.TokensPanel })))
+const MonitorPanel = lazy(() => import('@/features/monitor/monitor-panel').then(m => ({ default: m.MonitorPanel })))
+const UsersPanel = lazy(() => import('@/features/users/users-panel').then(m => ({ default: m.UsersPanel })))
+const SettingsPanel = lazy(() => import('@/features/settings/settings-panel').then(m => ({ default: m.SettingsPanel })))
+const SecurityPanel = lazy(() => import('@/features/security/security-panel').then(m => ({ default: m.SecurityPanel })))
 
 interface NavItem {
   value: NavSection
@@ -122,9 +124,11 @@ interface DashboardProps {
 
 export function Dashboard(props: DashboardProps) {
   return (
-    <SidebarProvider defaultOpen={readSidebarDefaultOpen()}>
-      <DashboardShell {...props} />
-    </SidebarProvider>
+    <ConfirmProvider>
+      <SidebarProvider defaultOpen={readSidebarDefaultOpen()}>
+        <DashboardShell {...props} />
+      </SidebarProvider>
+    </ConfirmProvider>
   )
 }
 
@@ -145,8 +149,15 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
   const currentItem = ALL_ITEMS.find(item => item.value === activeSection) ?? ALL_ITEMS[0]
 
   const accountCount = accounts.data?.length
-  const invalidActiveCount = (accounts.data ?? []).filter(a => a.active && a.valid === false).length
-  const attentionCount = (challenges.data?.length ?? 0) + invalidActiveCount
+  // Deduplicate IDs so an account that is both invalid and awaiting QQ verification is counted once.
+  const attentionIds = new Set<string>()
+  for (const account of accounts.data ?? []) {
+    if (account.active && account.valid === false) attentionIds.add(account.id)
+  }
+  for (const challenge of challenges.data ?? []) {
+    attentionIds.add(challenge.accountId)
+  }
+  const attentionCount = attentionIds.size
   const checking = monitorStatus.data?.checking === true
 
   useEffect(() => {
@@ -171,7 +182,9 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
     setOpenMobile(false)
     if (!isAdmin) return
     setSection(next)
+    if (typeof window.scrollTo === 'function') window.scrollTo({ top: 0 })
     const targetHash = `#${next}`
+    if (next === 'overview' && window.location.hash === '') return
     if (window.location.hash !== targetHash) {
       history.pushState(null, '', targetHash)
     }
@@ -217,52 +230,54 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
         </SidebarHeader>
 
         <SidebarContent>
-          {groups.map(group => (
-            <SidebarGroup key={group.title} className="group-data-[collapsible=icon]:py-1">
-              <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:select-none">
-                {group.title}
-              </SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  {group.items.map(({ value, label, icon: Icon }) => {
-                    const active = activeSection === value
-                    return (
-                      <SidebarMenuItem key={value}>
-                        <SidebarMenuButton
-                          isActive={active}
-                          tooltip={label}
-                          aria-current={active ? 'page' : undefined}
-                          onClick={() => navigate(value)}
-                        >
-                          <Icon />
-                          <span>{label}</span>
-                        </SidebarMenuButton>
-                        {value === 'accounts' && attentionCount > 0 && (
-                          <SidebarMenuBadge>
-                            <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
-                              {attentionCount}
-                            </Badge>
-                          </SidebarMenuBadge>
-                        )}
-                        {value === 'accounts' && attentionCount === 0 && accountCount !== undefined && accountCount > 0 && (
-                          <SidebarMenuBadge className="text-muted-foreground tabular-nums">{accountCount}</SidebarMenuBadge>
-                        )}
-                        {value === 'monitor' && checking && (
-                          <SidebarMenuBadge>
-                            <span aria-label="正在检查" className="bg-warning block size-2 animate-pulse rounded-full" />
-                          </SidebarMenuBadge>
-                        )}
-                      </SidebarMenuItem>
-                    )
-                  })}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          ))}
+          <nav aria-label="管理导航">
+            {groups.map(group => (
+              <SidebarGroup key={group.title} className="group-data-[collapsible=icon]:py-1">
+                <SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:select-none">
+                  {group.title}
+                </SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {group.items.map(({ value, label, icon: Icon }) => {
+                      const active = activeSection === value
+                      return (
+                        <SidebarMenuItem key={value}>
+                          <SidebarMenuButton
+                            isActive={active}
+                            tooltip={label}
+                            aria-current={active ? 'page' : undefined}
+                            onClick={() => navigate(value)}
+                          >
+                            <Icon />
+                            <span>{label}</span>
+                          </SidebarMenuButton>
+                          {value === 'accounts' && attentionCount > 0 && (
+                            <SidebarMenuBadge>
+                              <Badge variant="destructive" className="h-4 min-w-4 px-1 text-[10px] tabular-nums">
+                                {attentionCount}
+                              </Badge>
+                            </SidebarMenuBadge>
+                          )}
+                          {value === 'accounts' && attentionCount === 0 && accountCount !== undefined && accountCount > 0 && (
+                            <SidebarMenuBadge className="text-muted-foreground tabular-nums">{accountCount}</SidebarMenuBadge>
+                          )}
+                          {value === 'monitor' && checking && (
+                            <SidebarMenuBadge>
+                              <span role="status" aria-label="正在检查" className="bg-warning block size-2 animate-pulse rounded-full" />
+                            </SidebarMenuBadge>
+                          )}
+                        </SidebarMenuItem>
+                      )
+                    })}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            ))}
+          </nav>
         </SidebarContent>
 
         <SidebarFooter>
-          <UserMenu session={session} onLogout={onLogout} onSecurity={() => navigate('security')} />
+          <UserMenu session={session} onLogout={onLogout} onSecurity={isAdmin ? () => navigate('security') : undefined} />
         </SidebarFooter>
         <SidebarRail aria-label="展开或收起侧边栏" title="展开或收起侧边栏" />
       </Sidebar>
@@ -271,7 +286,7 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
         <header className="bg-background/95 supports-[backdrop-filter]:bg-background/60 sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b px-4 backdrop-blur md:rounded-t-xl">
           <SidebarTrigger className="-ml-1" aria-label="切换导航栏" />
           <Separator orientation="vertical" className="mr-2 data-[orientation=vertical]:h-4" />
-          <Breadcrumb>
+          <Breadcrumb aria-label="页面导航">
             <BreadcrumbList>
               {isAdmin && activeSection !== 'overview' && (
                 <>
@@ -304,7 +319,9 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
                 <ResourceState loading={false} error={overview.error} onRetry={() => overview.refetch()} />
               </div>
             ) : (
-              renderSection()
+              <Suspense fallback={<PanelSkeleton />}>
+                {renderSection()}
+              </Suspense>
             )}
           </ErrorBoundary>
         </div>

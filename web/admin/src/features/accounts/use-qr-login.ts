@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { api, ApiError, imageUrl } from '@/lib/api'
+import { api, ApiError, imageUrl, isSessionExpired, LONG_TIMEOUT_MS } from '@/lib/api'
 import type { CreateQRRequest, Platform, QRPollResponse, QRStatus } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { errorMessage } from '@/lib/utils'
@@ -51,9 +51,13 @@ export function useQRLogin() {
     if (!polling) return
     let cancelled = false
     let timer = 0
+    const controller = new AbortController()
     async function tick() {
       try {
-        const result = await api.post<QRPollResponse>('/qr/poll')
+        const result = await api.post<QRPollResponse>('/qr/poll', undefined, {
+          signal: controller.signal,
+          timeoutMs: LONG_TIMEOUT_MS,
+        })
         if (cancelled) return
         setState(current => ({ ...current, status: result.status }))
         if (KEEP_POLLING.includes(result.status)) {
@@ -67,7 +71,7 @@ export function useQRLogin() {
           toast.success('扫码登录成功，账号已保存')
         }
       } catch (cause) {
-        if (cancelled) return
+        if (cancelled || isSessionExpired(cause)) return
         setState(current => ({ ...current, status: 'error', failure: errorMessage(cause) }))
         setPolling(0)
       }
@@ -75,6 +79,7 @@ export function useQRLogin() {
     timer = window.setTimeout(tick, POLL_INTERVAL)
     return () => {
       cancelled = true
+      controller.abort()
       window.clearTimeout(timer)
     }
   }, [polling, queryClient])
@@ -91,7 +96,7 @@ export function useQRLogin() {
     setState(IDLE)
     setStarting(true)
     try {
-      await api.post('/qr', { platform } satisfies CreateQRRequest)
+      await api.post('/qr', { platform } satisfies CreateQRRequest, { timeoutMs: LONG_TIMEOUT_MS })
       if (current !== generation.current) {
         // Reset while the code was being created: drop it, unless a newer
         // start already replaced it on the server.
@@ -102,7 +107,9 @@ export function useQRLogin() {
       setState({ ...IDLE, status: 'waiting', image: imageUrl('/qr/image') })
       setPolling(current)
     } catch (cause) {
-      if (current === generation.current) toast.error(errorMessage(cause))
+      if (current === generation.current && !isSessionExpired(cause)) {
+        toast.error(errorMessage(cause))
+      }
     } finally {
       if (current === generation.current) setStarting(false)
     }

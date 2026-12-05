@@ -11,7 +11,20 @@ import (
 	"strings"
 )
 
-const maxBody = 16 << 20
+const (
+	maxBody  = 16 << 20
+	maxDrain = 8 << 10
+)
+
+// DrainAndClose drains a small unread response body so Go's HTTP/1.1 transport
+// can reuse the underlying TCP/TLS keep-alive connection.
+func DrainAndClose(body io.ReadCloser) {
+	if body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxDrain))
+	_ = body.Close()
+}
 
 type StatusError struct{ Code int }
 
@@ -43,10 +56,11 @@ func JSON(ctx context.Context, client *http.Client, method, endpoint string, hea
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		DrainAndClose(resp.Body)
 		return StatusError{Code: resp.StatusCode}
 	}
+	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return err

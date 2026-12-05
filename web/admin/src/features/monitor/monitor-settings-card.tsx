@@ -39,7 +39,8 @@ const toInput = (monitor: Monitor): MonitorFormInput => ({ enabled: monitor.enab
 function MonitorForm({ initial }: { initial: Monitor }) {
   const form = useForm<MonitorFormInput, unknown, MonitorFormOutput>({
     resolver: zodResolver(monitorSchema),
-    defaultValues: toInput(initial),
+    values: toInput(initial),
+    resetOptions: { keepDirtyValues: true },
   })
   const status = useQuery(queries.monitorStatus())
   const queryClient = useQueryClient()
@@ -47,6 +48,7 @@ function MonitorForm({ initial }: { initial: Monitor }) {
   const save = useApiMutation({
     mutationFn: (body: UpdateMonitorRequest) => api.patch<Monitor>('/monitor', body),
     invalidate: [keys.monitor],
+    exactInvalidate: true,
     success: '监测设置已保存',
     onSuccess: result => form.reset(toInput(result)),
   })

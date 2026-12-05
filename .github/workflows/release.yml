@@ -39,10 +39,12 @@ jobs:
         run: |
           npm install -g pnpm@11.16.0
           pnpm install --frozen-lockfile
+          pnpm audit --prod --audit-level=high
           pnpm run build
       - name: Test
         run: |
           bash ./scripts/check-incremental.sh "" "$GITHUB_SHA"
+          go vet ./...
           go test -race ./...
       - name: Build executable and Docker archives
         run: |

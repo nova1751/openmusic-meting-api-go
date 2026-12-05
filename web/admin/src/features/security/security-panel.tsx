@@ -3,13 +3,29 @@ import { PageHeader } from '@/components/page-header'
 import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
-import { Card, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useSession } from '@/hooks/use-session'
 import { queries } from '@/lib/queries'
 import { ROLE_LABELS } from '@/lib/types'
 import { PasswordCard } from './password-card'
 import { TwoFactorCard } from './two-factor-card'
 import { UsernameCard } from './username-card'
+
+function SecurityCardSkeleton({ title }: { title: string }) {
+  return (
+    <Card className="self-start">
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-full" />
+        <Skeleton className="h-9 w-24" />
+      </CardContent>
+    </Card>
+  )
+}
 
 export function SecurityPanel() {
   const session = useSession()
@@ -49,8 +65,17 @@ export function SecurityPanel() {
         </Card>
       )}
       <div className="grid gap-6 lg:grid-cols-2">
-        <UsernameCard requireCode={requireCode} />
-        <PasswordCard requireCode={requireCode} />
+        {twoFactor.isPending ? (
+          <>
+            <SecurityCardSkeleton title="修改用户名" />
+            <SecurityCardSkeleton title="修改管理密码" />
+          </>
+        ) : (
+          <>
+            <UsernameCard requireCode={requireCode} />
+            <PasswordCard requireCode={requireCode} />
+          </>
+        )}
         <div className="lg:col-span-2">
           <TwoFactorCard />
         </div>

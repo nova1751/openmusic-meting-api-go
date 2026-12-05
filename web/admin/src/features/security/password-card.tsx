@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
@@ -10,8 +11,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Field, FieldGroup } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import type { ChangePasswordRequest } from '@/lib/api-types'
+import { keys } from '@/lib/queries'
 import { newPassword } from '@/lib/validation'
 import { otpCode } from './schemas'
 
@@ -25,6 +27,7 @@ type Values = z.infer<typeof baseSchema>
 const DEFAULTS: Values = { currentPassword: '', newPassword: '', code: '' }
 
 export function PasswordCard({ requireCode }: { requireCode: boolean }) {
+  const queryClient = useQueryClient()
   const form = useForm<Values>({
     resolver: zodResolver(requireCode ? withCode : baseSchema),
     defaultValues: DEFAULTS,
@@ -38,6 +41,11 @@ export function PasswordCard({ requireCode }: { requireCode: boolean }) {
     mutationFn: (body: ChangePasswordRequest) => api.put('/profile/password', body),
     success: '管理密码已更新，其他设备上的登录已失效',
     onSuccess: () => form.reset(DEFAULTS),
+    onError: error => {
+      if (error instanceof ApiError && error.status === 403) {
+        void queryClient.invalidateQueries({ queryKey: keys.twoFactor })
+      }
+    },
   })
 
   const submit = (values: Values) => change.mutate({ ...values, code: values.code || undefined })

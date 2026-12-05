@@ -36,13 +36,26 @@ interface QRLoginDialogProps {
 export function QRLoginDialog({ open, initialPlatform, onOpenChange, onManualQishui }: QRLoginDialogProps) {
   const id = useId()
   const [platform, setPlatform] = useState<QRPlatform>(initialPlatform)
+  const [imageError, setImageError] = useState(false)
   const qr = useQRLogin()
   const { status, failure, image: imageSrc, starting } = qr
 
-  const start = () => qr.start(platform)
+  const start = () => {
+    setImageError(false)
+    void qr.start(platform)
+  }
+
+  function handlePlatformChange(next: Platform) {
+    setPlatform(next as QRPlatform)
+    setImageError(false)
+    if (status || starting) qr.reset()
+  }
 
   function handleOpenChange(next: boolean) {
-    if (!next) qr.reset()
+    if (!next) {
+      setImageError(false)
+      qr.reset()
+    }
     onOpenChange(next)
   }
 
@@ -64,7 +77,7 @@ export function QRLoginDialog({ open, initialPlatform, onOpenChange, onManualQis
               id={`${id}-platform`}
               platforms={QR_PLATFORMS}
               value={platform}
-              onValueChange={next => setPlatform(next as QRPlatform)}
+              onValueChange={handlePlatformChange}
             />
           </Field>
           <Button onClick={start} disabled={starting}>
@@ -75,15 +88,25 @@ export function QRLoginDialog({ open, initialPlatform, onOpenChange, onManualQis
         {status && (
           <div className="flex flex-col items-center gap-4 rounded-lg border p-4">
             {imageSrc && !done && (
-              <img
-                src={imageSrc}
-                alt="使用所选音乐 App 扫描二维码"
-                width={224}
-                height={224}
-                className={cn('rounded-md bg-white p-2', failed && 'opacity-30')}
-              />
+              imageError ? (
+                <div className="text-muted-foreground flex size-56 flex-col items-center justify-center gap-2 rounded-md border border-dashed text-center text-xs">
+                  <CircleAlertIcon className="text-destructive size-5" />
+                  <span>二维码加载失败，请点击「重新生成」</span>
+                </div>
+              ) : (
+                <img
+                  src={imageSrc}
+                  alt="使用所选音乐 App 扫描二维码"
+                  width={224}
+                  height={224}
+                  onError={() => setImageError(true)}
+                  className={cn('rounded-md bg-white p-2', failed && 'opacity-30')}
+                />
+              )
             )}
             <p
+              role="status"
+              aria-live="polite"
               className={cn(
                 'flex items-center gap-2 text-sm',
                 failed ? 'text-destructive' : done ? 'text-success' : 'text-muted-foreground',

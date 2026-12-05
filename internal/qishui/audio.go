@@ -16,14 +16,18 @@ import (
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 const (
-	maxAudio  = 128 << 20
-	maxMemory = 512 << 20
-	tokenTTL  = 30 * time.Minute
-	cacheTTL  = 6 * time.Hour
+	maxAudio       = 128 << 20
+	maxMemoryCache = 32 << 20
+	maxDiskCache   = 512 << 20
+	tokenTTL       = 30 * time.Minute
+	cacheTTL       = 6 * time.Hour
 )
+
+var errAudioBusy = errors.New("audio proxy is busy")
 
 type playToken struct {
 	target, auth, mime string
@@ -46,7 +50,11 @@ type loading struct {
 type Audio struct {
 	disk       *diskCache
 	client     *http.Client
+	ctx        context.Context
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
 	mu         sync.Mutex
+	closed     bool
 	tokens     map[string]playToken
 	cache      map[[sha1.Size]byte]audioEntry
 	inflight   map[[sha1.Size]byte]*loading
@@ -57,8 +65,29 @@ type Audio struct {
 func NewAudio(httpClient *http.Client) *Audio {
 	client := *httpClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Audio{client: &client, tokens: make(map[string]playToken), cache: make(map[[sha1.Size]byte]audioEntry),
-		inflight: make(map[[sha1.Size]byte]*loading), slots: make(chan struct{}, 2)}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Audio{
+		client:   &client,
+		ctx:      ctx,
+		cancel:   cancel,
+		tokens:   make(map[string]playToken),
+		cache:    make(map[[sha1.Size]byte]audioEntry),
+		inflight: make(map[[sha1.Size]byte]*loading),
+		slots:    make(chan struct{}, 2),
+	}
+}
+
+// Close cancels any in-flight upstream audio downloads and waits for them to finish.
+func (a *Audio) Close() {
+	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	a.mu.Unlock()
+	a.cancel()
+	a.wg.Wait()
 }
 
 func validMediaURL(value string) bool {
@@ -75,11 +104,11 @@ func (a *Audio) Issue(link music.Link) (url.Values, error) {
 	if !validMediaURL(link.URL) || len(link.PlayAuth) > 4096 {
 		return nil, errors.New("unsupported Qishui audio source")
 	}
-	var bytes [16]byte
-	if _, err := rand.Read(bytes[:]); err != nil {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
-	token := hex.EncodeToString(bytes[:])
+	token := hex.EncodeToString(raw[:])
 	now := time.Now()
 	entry := playToken{target: link.URL, auth: link.PlayAuth, mime: link.MediaType, expires: now.Add(tokenTTL)}
 	a.mu.Lock()
@@ -109,7 +138,7 @@ func (a *Audio) Issue(link music.Link) (url.Values, error) {
 func (a *Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimSpace(r.URL.Query().Get("t"))
 	if token == "" {
-		audioError(w, 400, "missing qishui play token")
+		audioError(w, http.StatusBadRequest, "missing qishui play token")
 		return
 	}
 	a.mu.Lock()
@@ -120,7 +149,7 @@ func (a *Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Unlock()
 	if !found || !validMediaURL(entry.target) {
-		audioError(w, 403, "qishui play token expired")
+		audioError(w, http.StatusForbidden, "qishui play token expired")
 		return
 	}
 	if strings.EqualFold(r.URL.Query().Get("mode"), "source") {
@@ -138,15 +167,33 @@ func (a *Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
+	// Stream cached disk tracks directly without occupying download slots or Go heap.
+	if file, modTime, mime, hit := a.disk.open(key); hit {
+		defer file.Close()
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.Header().Set("X-Qishui-Cache", "disk")
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		http.ServeContent(w, r, "", modTime, file)
+		return
+	}
 	audio, err := a.load(r.Context(), key, entry)
 	if err != nil {
 		w.Header().Del("ETag")
-		audioError(w, 502, "qishui audio unavailable")
+		switch {
+		case errors.Is(err, errAudioBusy):
+			audioError(w, http.StatusServiceUnavailable, "qishui audio proxy busy")
+		case errors.Is(err, context.DeadlineExceeded):
+			audioError(w, http.StatusGatewayTimeout, "qishui audio timed out")
+		default:
+			audioError(w, http.StatusBadGateway, "qishui audio unavailable")
+		}
 		return
 	}
 	w.Header().Set("Content-Type", audio.contentType)
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set("X-Qishui-Cache", audio.cachedAt)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(audio.data))
 }
 
@@ -158,6 +205,10 @@ func audioError(w http.ResponseWriter, status int, message string) {
 
 func (a *Audio) load(ctx context.Context, key [sha1.Size]byte, entry playToken) (audioEntry, error) {
 	a.mu.Lock()
+	if a.closed {
+		a.mu.Unlock()
+		return audioEntry{}, context.Canceled
+	}
 	now := time.Now()
 	if cached, ok := a.cache[key]; ok {
 		if now.Sub(cached.last) < cacheTTL {
@@ -176,10 +227,11 @@ func (a *Audio) load(ctx context.Context, key [sha1.Size]byte, entry playToken) 
 		case a.slots <- struct{}{}:
 			work = &loading{done: make(chan struct{})}
 			a.inflight[key] = work
+			a.wg.Add(1)
 			go a.fetch(key, entry, work)
 		default:
 			a.mu.Unlock()
-			return audioEntry{}, errors.New("audio proxy is busy")
+			return audioEntry{}, errAudioBusy
 		}
 	}
 	a.mu.Unlock()
@@ -192,18 +244,13 @@ func (a *Audio) load(ctx context.Context, key [sha1.Size]byte, entry playToken) 
 }
 
 func (a *Audio) fetch(key [sha1.Size]byte, entry playToken, work *loading) {
+	defer a.wg.Done()
 	defer func() { <-a.slots }()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(a.ctx, 60*time.Second)
 	defer cancel()
-	data, mime, hit := a.disk.read(key)
-	source := "disk"
-	var err error
-	if !hit {
-		source = "miss"
-		data, mime, err = a.download(ctx, entry)
-		if err == nil {
-			a.disk.write(key, data)
-		}
+	data, mime, err := a.download(ctx, entry)
+	if err == nil {
+		a.disk.write(key, data)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -213,8 +260,12 @@ func (a *Audio) fetch(key [sha1.Size]byte, entry playToken, work *loading) {
 	if err != nil {
 		return
 	}
-	work.entry = audioEntry{data: data, contentType: mime, last: time.Now(), cachedAt: source}
-	for a.cacheBytes+len(data) > maxMemory && len(a.cache) > 0 {
+	work.entry = audioEntry{data: data, contentType: mime, last: time.Now(), cachedAt: "miss"}
+	// When disk caching is active, avoid duplicating multi-megabyte audio files in Go heap.
+	if a.disk != nil || len(data) > maxMemoryCache {
+		return
+	}
+	for a.cacheBytes+len(data) > maxMemoryCache && len(a.cache) > 0 {
 		var oldest [sha1.Size]byte
 		var before time.Time
 		for candidate, value := range a.cache {
@@ -240,16 +291,33 @@ func (a *Audio) download(ctx context.Context, entry playToken) ([]byte, string, 
 	if err != nil {
 		return nil, "", err
 	}
-	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK || res.ContentLength > maxAudio {
+		if res.ContentLength <= maxAudio {
+			providerhttp.DrainAndClose(res.Body)
+		} else {
+			_ = res.Body.Close()
+		}
 		return nil, "", errors.New("qishui source request failed")
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxAudio+1))
+	defer res.Body.Close()
+	data, err := readBounded(res.Body, res.ContentLength, maxAudio)
 	if err != nil {
 		return nil, "", err
 	}
-	if len(data) > maxAudio {
-		return nil, "", errors.New("qishui audio exceeds size limit")
-	}
 	return decryptAudio(data, entry.auth)
+}
+
+func readBounded(r io.Reader, contentLength, limit int64) ([]byte, error) {
+	var buf bytes.Buffer
+	if contentLength > 0 && contentLength <= limit {
+		buf.Grow(int(contentLength) + bytes.MinRead)
+	}
+	n, err := buf.ReadFrom(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if n > limit {
+		return nil, errors.New("qishui audio exceeds size limit")
+	}
+	return buf.Bytes(), nil
 }

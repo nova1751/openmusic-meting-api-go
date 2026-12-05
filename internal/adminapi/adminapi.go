@@ -80,7 +80,8 @@ type TwoFactorSetup struct {
 }
 
 type EnableTwoFactorRequest struct {
-	Code string `json:"code"`
+	Password string `json:"password"`
+	Code     string `json:"code"`
 }
 
 type DisableTwoFactorRequest struct {

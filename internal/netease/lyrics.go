@@ -15,17 +15,17 @@ type lyricField struct{ Lyric string }
 func (c *Client) lyrics(ctx context.Context, req music.Request) (music.Result, error) {
 	var plainReply struct{ LRC, TLyric lyricField }
 	ep := endpoint{origin: webOrigin, path: "/api/song/lyric?_nmclfl=1", crypto: plain, maxBytes: lyricsLimit}
-	err := c.request(ctx, ep, req.Cookie, parameters{
+	plainErr := c.request(ctx, ep, req.Cookie, parameters{
 		"id": req.ID, "tv": -1, "lv": -1, "rv": -1, "kv": -1,
 	}, &plainReply)
 	lyrics := music.Lyrics{Lyric: plainReply.LRC.Lyric, Translation: plainReply.TLyric.Lyric, Source: "lrc"}
 	if req.Format != "json" {
-		return music.Result{Lyrics: lyrics}, err
+		return music.Result{Lyrics: lyrics}, plainErr
 	}
 	var words struct{ LRC, YRC, YTLRC, TLyric, YRomaLRC, RomaLRC lyricField }
 	ep = endpoint{origin: webOrigin, path: "/api/song/lyric/v1", crypto: enhanced, maxBytes: lyricsLimit}
 	wordsCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err = c.request(wordsCtx, ep, req.Cookie, parameters{
+	err := c.request(wordsCtx, ep, req.Cookie, parameters{
 		"id": req.ID, "cp": false, "lv": 0, "tv": 0, "rv": 0, "kv": 0, "yv": 0, "ytv": 0, "yrv": 0,
 	}, &words)
 	cancel()
@@ -44,6 +44,9 @@ func (c *Client) lyrics(ctx context.Context, req music.Request) (music.Result, e
 				lyrics.WordLyric, lyrics.WordFormat, lyrics.Source = ttml, "ttml", "amll"
 			}
 		}
+	}
+	if plainErr != nil && lyrics.Lyric == "" && lyrics.WordLyric == "" {
+		return music.Result{}, plainErr
 	}
 	return music.Result{Lyrics: lyrics}, nil
 }

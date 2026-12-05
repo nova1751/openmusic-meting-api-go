@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useForm } from 'react-hook-form'
+import { toast } from 'sonner'
 import { FormField } from '@/components/form-field'
 import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldSeparator } from '@/components/ui/field'
@@ -25,18 +26,34 @@ function toValues(settings: Settings): SettingsValues {
 }
 
 export function SettingsForm({ initial }: { initial: Settings }) {
-  const form = useForm<SettingsValues>({ resolver: zodResolver(settingsSchema), defaultValues: toValues(initial) })
+  const form = useForm<SettingsValues>({
+    resolver: zodResolver(settingsSchema),
+    values: toValues(initial),
+    resetOptions: { keepDirtyValues: true },
+  })
   const locked = (name: keyof SettingsValues) => initial.envOverrides.includes(name)
   const note = (name: keyof SettingsValues, text: string) => (locked(name) ? `${text}（${ENV_NOTE}）` : text)
 
   const save = useApiMutation({
     mutationFn: (body: UpdateSettingsRequest) => api.patch<Settings>('/settings', body),
     invalidate: [keys.settings],
-    success: (result, body) =>
-      body.adminPath && body.adminPath !== initial.adminPath
-        ? `设置已保存，管理页面已移至 /${result.adminPath}`
-        : '设置已保存',
-    onSuccess: result => form.reset(toValues(result)),
+    success: (_, body) =>
+      body.adminPath && body.adminPath !== initial.adminPath ? undefined : '设置已保存',
+    onSuccess: (result, body) => {
+      form.reset(toValues(result))
+      if (body.adminPath && body.adminPath !== initial.adminPath) {
+        const nextUrl = `/${result.adminPath}`
+        toast.success(`设置已保存，管理页面已移至 ${nextUrl}`, {
+          duration: 15_000,
+          action: {
+            label: `前往 ${nextUrl}`,
+            onClick: () => {
+              window.location.assign(nextUrl)
+            },
+          },
+        })
+      }
+    },
   })
 
   function submit(values: SettingsValues) {

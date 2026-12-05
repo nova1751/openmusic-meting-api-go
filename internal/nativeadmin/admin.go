@@ -87,15 +87,42 @@ func New(opts Options) (*Admin, error) {
 	return a, nil
 }
 
-// insideDir reports whether path lies within dir.
+// insideDir reports whether path lies within dir after resolving symlinks.
 func insideDir(dir, path string) bool {
 	absDir, errDir := filepath.Abs(dir)
 	absPath, errPath := filepath.Abs(path)
 	if errDir != nil || errPath != nil {
 		return false
 	}
+	if resolved, err := filepath.EvalSymlinks(absDir); err == nil {
+		absDir = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(absPath); err == nil {
+		absPath = resolved
+	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(absPath)); err == nil {
+		absPath = filepath.Join(parent, filepath.Base(absPath))
+	}
 	rel, err := filepath.Rel(absDir, absPath)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+// Close releases active sessions and any background QR listeners on shutdown.
+func (a *Admin) Close() {
+	if a == nil || a.sessions == nil {
+		return
+	}
+	a.sessions.closeAll()
+}
+
+// hashPassword bounds concurrent Argon2id allocations using the shared password slot pool.
+func (a *Admin) hashPassword(ctx context.Context, password string) (string, error) {
+	select {
+	case a.passwordSlots <- struct{}{}:
+		defer func() { <-a.passwordSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return hashPassword(password)
 }
 
 // Initialize creates the first administrator when the database has no users.

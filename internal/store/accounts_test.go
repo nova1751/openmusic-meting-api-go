@@ -157,7 +157,7 @@ func TestConcurrentSettingsUpdatesKeepTheCacheCurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	stored, err := scanSettings(s.db.QueryRowContext(ctx, "SELECT "+settingsColumns+" FROM settings WHERE id = 1"))
+	stored, err := scanSettings(s.db.QueryRowContext(ctx, "SELECT "+settingsColumns+" FROM settings WHERE id = 1"), s.key)
 	if err != nil {
 		t.Fatal(err)
 	}

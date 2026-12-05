@@ -195,7 +195,7 @@ func (c *Client) resolvePlaylist(ctx context.Context, id, cookie string) (string
 		if err != nil {
 			return "", err
 		}
-		res.Body.Close()
+		providerhttp.DrainAndClose(res.Body)
 		loc, err := res.Location()
 		if err != nil || res.StatusCode < 300 || res.StatusCode >= 400 {
 			break
@@ -242,7 +242,7 @@ func (c *Client) playlist(ctx context.Context, req music.Request) (music.Result,
 	}
 	mid := hex.EncodeToString(midBytes[:])
 	items := make([]music.Item, 0)
-	for page, received := 1, 0; ; page++ {
+	for page, received := 1, 0; len(items) < 10000; page++ {
 		params := map[string]string{"appid": "1058", "srcappid": "2919", "clientver": "20000", "clienttime": strconv.FormatInt(time.Now().UnixMilli(), 10),
 			"mid": mid, "uuid": mid, "dfid": "-", "uid": "0", "token": "", "type": "0", "module": "playlist", "page": strconv.Itoa(page), "pagesize": "100"}
 		idParam := "specialid"
@@ -254,7 +254,7 @@ func (c *Client) playlist(ctx context.Context, req music.Request) (music.Result,
 		reply, err := c.call(ctx, request{address: playlistHost + "/v2/get_other_list_file", params: params})
 		if err != nil {
 			var upstream providerhttp.StatusError
-			if errors.Is(err, serviceError(20010)) || (errors.As(err, &upstream) && upstream.Code >= 500) {
+			if len(items) > 0 && (errors.Is(err, serviceError(20010)) || (errors.As(err, &upstream) && upstream.Code >= 500)) {
 				return music.Result{Items: items}, nil
 			}
 			return music.Result{}, err
@@ -270,6 +270,7 @@ func (c *Client) playlist(ctx context.Context, req music.Request) (music.Result,
 			return music.Result{Items: items}, nil
 		}
 	}
+	return music.Result{Items: items[:min(len(items), 10000)]}, nil
 }
 
 func (c *Client) song(ctx context.Context, req music.Request, hash string, albumAudioID uint64) (music.Result, error) {

@@ -11,6 +11,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.27.4'
@@ -27,6 +28,7 @@ jobs:
         run: |
           npm install -g pnpm@11.16.0
           pnpm install --frozen-lockfile
+          pnpm audit --prod --audit-level=high
           pnpm run lint
           pnpm test
           pnpm run build
@@ -38,6 +40,7 @@ jobs:
             echo "::error::web/admin/src/lib/api-types.ts is stale; run 'go generate ./internal/adminapi' and commit the result."
             exit 1
           fi
+      - run: go vet ./...
       - run: go test -race ./...
       - run: go build ./cmd/meting
 

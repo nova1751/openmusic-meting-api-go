@@ -50,8 +50,14 @@ func (a *Admin) checkCredentials(r *http.Request, username, password, code strin
 		if code == "" {
 			return u, false, true, nil
 		}
+		if a.logins.lockedTOTP(username) {
+			return u, false, false, nil
+		}
 		step, valid := totpStep(u.TOTPSecret, code, time.Now())
 		ok = valid && a.Store.UseTOTPStep(r.Context(), username, step) == nil
+		if !ok {
+			a.logins.failedTOTP(username)
+		}
 	}
 	if !ok {
 		a.logins.failed(username, client)
@@ -160,7 +166,7 @@ func (a *Admin) changePassword(w http.ResponseWriter, r *http.Request, s *sessio
 	if !a.reauthenticate(w, r, s, input.CurrentPassword, input.Code) {
 		return
 	}
-	hash, err := hashPassword(input.NewPassword)
+	hash, err := a.hashPassword(r.Context(), input.NewPassword)
 	if err != nil {
 		a.internalError(w, r, err)
 		return
@@ -241,8 +247,11 @@ func (a *Admin) twoFactorQR(w http.ResponseWriter, r *http.Request, s *session) 
 
 func (a *Admin) enableTwoFactor(w http.ResponseWriter, r *http.Request, s *session) {
 	var input adminapi.EnableTwoFactorRequest
-	if decodeJSON(r, &input) != nil {
-		writeError(w, http.StatusBadRequest, "请输入验证码")
+	if decodeJSON(r, &input) != nil || input.Password == "" || len(input.Password) > 1024 || input.Code == "" {
+		writeError(w, http.StatusBadRequest, "请输入当前密码和验证码")
+		return
+	}
+	if !a.reauthenticate(w, r, s, input.Password, "") {
 		return
 	}
 	s.mu.Lock()

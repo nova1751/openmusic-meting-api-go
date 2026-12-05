@@ -1,6 +1,6 @@
 import { toast } from 'sonner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api, segment } from '@/lib/api'
+import { api, LONG_TIMEOUT_MS, segment } from '@/lib/api'
 import type { Account, UpdateAccountRequest } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 
@@ -20,7 +20,7 @@ export function useAccountActions(account: Account) {
   })
 
   const verify = useApiMutation({
-    mutationFn: () => api.post<Account>(`${path}/verify`),
+    mutationFn: () => api.post<Account>(`${path}/verify`, undefined, { timeoutMs: LONG_TIMEOUT_MS }),
     invalidate,
     success: result => (result.valid ? '账号验证通过' : undefined),
     onSuccess: result => {
@@ -29,7 +29,7 @@ export function useAccountActions(account: Account) {
   })
 
   const refresh = useApiMutation({
-    mutationFn: () => api.post<Account>(`${path}/refresh`),
+    mutationFn: () => api.post<Account>(`${path}/refresh`, undefined, { timeoutMs: LONG_TIMEOUT_MS }),
     invalidate,
     success: result => (result.valid ? 'QQ 音乐账号已续期' : '新凭据已保存，请重新验证账号'),
   })

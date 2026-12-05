@@ -1,9 +1,11 @@
 package nativeadmin
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -15,8 +17,7 @@ import (
 // maxBody bounds every admin request body; the largest is a cookie of a few KiB.
 const maxBody = 8 << 10
 
-const defaultPolicy = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; frame-src 'self'; " +
-	"base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+const defaultPolicy = "default-src 'none'; frame-ancestors 'none'"
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -33,12 +34,21 @@ func writePNG(w http.ResponseWriter, image []byte) {
 	_, _ = w.Write(image)
 }
 
-// decodeJSON reads exactly one JSON object with no unknown fields.
+// decodeJSON reads exactly one non-null JSON object with no unknown fields.
 func decodeJSON(r *http.Request, value any) error {
-	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
 		return errors.New("JSON required")
 	}
-	decoder := json.NewDecoder(r.Body)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return errors.New("JSON object required")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		return err
@@ -54,7 +64,9 @@ func decodeJSON(r *http.Request, value any) error {
 // configured origin compare equal.
 func canonicalOrigin(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
+	if err != nil || u.Host == "" || u.User != nil || u.Opaque != "" ||
+		u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Scheme != "https" && u.Scheme != "http") {
 		return "", false
 	}
 	host, port := strings.ToLower(u.Hostname()), u.Port()
@@ -119,7 +131,11 @@ func (a *Admin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Del("Access-Control-Allow-Origin")
 	header.Set("Cache-Control", "no-store, private")
 	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("X-Frame-Options", "DENY")
 	header.Set("Referrer-Policy", "no-referrer")
+	header.Set("Cross-Origin-Opener-Policy", "same-origin")
+	header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	header.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	header.Set("Content-Security-Policy", defaultPolicy)
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && a.PagePath(r.URL.Path) {
 		servePageRequest(w, r)

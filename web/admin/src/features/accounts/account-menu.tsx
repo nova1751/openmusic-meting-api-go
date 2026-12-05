@@ -35,7 +35,12 @@ export function AccountMenu({ account, actions, onEdit }: AccountMenuProps) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon-sm" aria-label="更多操作" disabled={actions.pending}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`更多操作 ${account.nickname || '未命名账号'}`}
+          disabled={actions.pending}
+        >
           <EllipsisIcon />
         </Button>
       </DropdownMenuTrigger>

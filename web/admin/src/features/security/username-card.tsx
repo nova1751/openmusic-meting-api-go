@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { useSession } from '@/hooks/use-session'
-import { api, setCsrfToken } from '@/lib/api'
+import { api, ApiError, setCsrfToken } from '@/lib/api'
 import type { ChangeUsernameRequest, Session } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { username } from '@/lib/validation'
@@ -47,6 +47,11 @@ export function UsernameCard({ requireCode }: { requireCode: boolean }) {
       setCsrfToken(next.csrf)
       queryClient.setQueryData(keys.session, next)
       form.reset({ newUsername: next.username, currentPassword: '', code: '' })
+    },
+    onError: error => {
+      if (error instanceof ApiError && error.status === 403) {
+        void queryClient.invalidateQueries({ queryKey: keys.twoFactor })
+      }
     },
   })
 

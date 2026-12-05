@@ -21,38 +21,50 @@ type diskCache struct {
 // EnableDiskCache enables the shared cache layout used by the standalone
 // service. The caller supplies an application-owned directory.
 func (a *Audio) EnableDiskCache(dir string) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	a.disk = &diskCache{dir: dir}
+	d := &diskCache{dir: dir}
+	d.mu.Lock()
+	d.prune()
+	d.mu.Unlock()
+	a.disk = d
 	return nil
 }
 
-func (d *diskCache) read(key [sha1.Size]byte) (data []byte, mime string, hit bool) {
+// open returns an open file handle for a valid cached audio track so callers
+// can stream directly via http.ServeContent without buffering in Go heap.
+func (d *diskCache) open(key [sha1.Size]byte) (*os.File, time.Time, string, bool) {
 	if d == nil {
-		return nil, "", false
+		return nil, time.Time{}, "", false
 	}
 	filename := filepath.Join(d.dir, hex.EncodeToString(key[:])+".audio")
 	info, err := os.Lstat(filename)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxAudio || time.Since(info.ModTime()) >= cacheTTL {
-		return nil, "", false
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 8 || info.Size() > maxAudio || time.Since(info.ModTime()) >= cacheTTL {
+		return nil, time.Time{}, "", false
 	}
 	file, err := os.Open(filename)
 	if err != nil {
-		return nil, "", false
+		return nil, time.Time{}, "", false
 	}
-	defer file.Close()
-	data, err = io.ReadAll(io.LimitReader(file, maxAudio+1))
-	if err != nil || len(data) < 8 || len(data) > maxAudio {
-		return nil, "", false
+	var header [8]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		_ = file.Close()
+		return nil, time.Time{}, "", false
 	}
-	if bytes.HasPrefix(data, []byte("fLaC")) {
-		return data, "audio/flac", true
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = file.Close()
+		return nil, time.Time{}, "", false
 	}
-	if string(data[4:8]) == "ftyp" || string(data[4:8]) == "moov" {
-		return data, "audio/mp4", true
+	switch {
+	case bytes.HasPrefix(header[:], []byte("fLaC")):
+		return file, info.ModTime(), "audio/flac", true
+	case string(header[4:8]) == "ftyp" || string(header[4:8]) == "moov":
+		return file, info.ModTime(), "audio/mp4", true
+	default:
+		_ = file.Close()
+		return nil, time.Time{}, "", false
 	}
-	return nil, "", false
 }
 
 func (d *diskCache) write(key [sha1.Size]byte, data []byte) {
@@ -92,6 +104,13 @@ func (d *diskCache) prune() {
 	var total int64
 	for _, r := range entries {
 		name := r.Name()
+		// Clean up orphaned temp files left behind by interrupted writes.
+		if strings.HasPrefix(name, ".audio-") {
+			if info, err := r.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= 5*time.Minute {
+				_ = os.Remove(filepath.Join(d.dir, name))
+			}
+			continue
+		}
 		key, ok := strings.CutSuffix(name, ".audio")
 		if !ok || len(key) != 2*sha1.Size {
 			continue
@@ -112,7 +131,7 @@ func (d *diskCache) prune() {
 	}
 	slices.SortFunc(files, func(a, b entry) int { return a.time.Compare(b.time) })
 	for _, file := range files {
-		if total <= maxMemory {
+		if total <= maxDiskCache {
 			break
 		}
 		if os.Remove(filepath.Join(d.dir, file.name)) == nil {

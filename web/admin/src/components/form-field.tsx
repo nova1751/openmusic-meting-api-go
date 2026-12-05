@@ -11,6 +11,7 @@ import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from '@
 type ControlProps<T extends FieldValues, N extends FieldPath<T>> = ControllerRenderProps<T, N> & {
   id: string
   'aria-invalid': boolean
+  'aria-describedby'?: string
 }
 
 interface FormFieldProps<T extends FieldValues, N extends FieldPath<T>, TTransformed> {
@@ -36,19 +37,25 @@ export function FormField<T extends FieldValues, N extends FieldPath<T>, TTransf
   children,
 }: FormFieldProps<T, N, TTransformed>) {
   const id = `${useId()}-${name}`
+  const descriptionId = `${id}-description`
+  const errorId = `${id}-error`
   return (
     <Controller<T, N, TTransformed>
       control={control}
       name={name}
       render={({ field, fieldState }) => {
-        const input = children({ ...field, id, 'aria-invalid': fieldState.invalid })
-        const error = <FieldError errors={[fieldState.error]} />
+        const describedBy = [
+          description ? descriptionId : undefined,
+          fieldState.error?.message ? errorId : undefined,
+        ].filter(Boolean).join(' ') || undefined
+        const input = children({ ...field, id, 'aria-invalid': fieldState.invalid, 'aria-describedby': describedBy })
+        const error = <FieldError id={errorId} errors={[fieldState.error]} />
         if (orientation === 'horizontal') {
           return (
             <Field orientation="horizontal" data-invalid={fieldState.invalid}>
               <FieldContent>
                 <FieldLabel htmlFor={id}>{label}</FieldLabel>
-                {description && <FieldDescription>{description}</FieldDescription>}
+                {description && <FieldDescription id={descriptionId}>{description}</FieldDescription>}
                 {error}
               </FieldContent>
               {input}
@@ -59,7 +66,7 @@ export function FormField<T extends FieldValues, N extends FieldPath<T>, TTransf
           <Field data-invalid={fieldState.invalid}>
             <FieldLabel htmlFor={id}>{label}</FieldLabel>
             {input}
-            {description && <FieldDescription>{description}</FieldDescription>}
+            {description && <FieldDescription id={descriptionId}>{description}</FieldDescription>}
             {error}
           </Field>
         )

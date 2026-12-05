@@ -47,7 +47,9 @@ export default defineConfig(({ mode }) => {
             if (/[\\/]node_modules[\\/](?:react|react-dom|scheduler|@tanstack[\\/]react-query|@tanstack[\\/]query-core)[\\/]/.test(id)) {
               return 'react-vendor'
             }
-            return 'ui-vendor'
+            if (/[\\/]node_modules[\\/](?:zod|react-hook-form|@hookform[\\/]resolvers)[\\/]/.test(id)) {
+              return 'forms-vendor'
+            }
           },
         },
       },

@@ -1,13 +1,17 @@
 import { useQuery } from '@tanstack/react-query'
 import { UsersIcon } from 'lucide-react'
+import { useState } from 'react'
 import { PageHeader } from '@/components/page-header'
 import { ResourceState } from '@/components/resource-state'
 import { ItemGroup } from '@/components/ui/item'
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useSession } from '@/hooks/use-session'
+import type { User } from '@/lib/api-types'
 import { queries } from '@/lib/queries'
 import { CreateUserCard } from './create-user-card'
+import { RenameUserDialog } from './rename-user-dialog'
+import { ResetPasswordDialog } from './reset-password-dialog'
 import { UserItem } from './user-item'
 
 interface UsersPanelProps {
@@ -18,6 +22,8 @@ export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
   const isMobile = useIsMobile()
   const users = useQuery(queries.users())
   const session = useSession()
+  const [renamingUser, setRenamingUser] = useState<User | null>(null)
+  const [resettingUser, setResettingUser] = useState<User | null>(null)
 
   return (
     <div className="flex flex-col gap-6">
@@ -35,6 +41,8 @@ export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
                     layout="card"
                     isSelf={user.username === session?.username}
                     onOpenSecurity={onOpenSecurity}
+                    onRename={() => setRenamingUser(user)}
+                    onResetPassword={() => setResettingUser(user)}
                   />
                 ))}
               </ItemGroup>
@@ -58,6 +66,8 @@ export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
                         layout="row"
                         isSelf={user.username === session?.username}
                         onOpenSecurity={onOpenSecurity}
+                        onRename={() => setRenamingUser(user)}
+                        onResetPassword={() => setResettingUser(user)}
                       />
                     ))}
                   </TableBody>
@@ -78,6 +88,9 @@ export function UsersPanel({ onOpenSecurity }: UsersPanelProps) {
 
         <CreateUserCard />
       </div>
+
+      {renamingUser && <RenameUserDialog user={renamingUser} onClose={() => setRenamingUser(null)} />}
+      {resettingUser && <ResetPasswordDialog user={resettingUser} onClose={() => setResettingUser(null)} />}
     </div>
   )
 }

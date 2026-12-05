@@ -33,10 +33,11 @@ func fetchTTML(ctx context.Context, client *http.Client, field, id string) strin
 	if err != nil {
 		return ""
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		DrainAndClose(resp.Body)
 		return ""
 	}
+	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, LyricsLimit+1))
 	if err != nil || len(body) > LyricsLimit {
 		return ""

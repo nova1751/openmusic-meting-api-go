@@ -10,7 +10,7 @@ import { OtpField } from '@/components/otp-field'
 import { PasswordInput } from '@/components/password-input'
 import { Alert, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card'
 import { Field, FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -24,6 +24,8 @@ const schema = z.object({
   code: z.string().trim(),
 })
 type Values = z.infer<typeof schema>
+
+const OTP_PATTERN = /^\d{6}$/
 
 interface LoginPageProps {
   onLogin: (session: Session) => void
@@ -40,8 +42,9 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   })
 
   async function submit(values: Values) {
-    if (needsCode && !values.code) {
-      form.setError('code', { message: '请输入双重验证码' })
+    form.clearErrors('root')
+    if (needsCode && !OTP_PATTERN.test(values.code)) {
+      form.setError('code', { message: values.code ? '请输入 6 位数字验证码' : '请输入双重验证码' })
       return
     }
     try {
@@ -56,7 +59,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
   const rootError = form.formState.errors.root?.message
 
   return (
-    <div className="bg-muted/40 relative flex min-h-svh flex-col items-center justify-center p-6 md:p-10">
+    <main className="bg-muted/40 relative flex min-h-svh flex-col items-center justify-center p-6 md:p-10">
       <div className="absolute top-4 right-4 sm:top-6 sm:right-6">
         <ModeToggle />
       </div>
@@ -66,7 +69,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             <div className="bg-primary text-primary-foreground mx-auto mb-1 flex size-10 items-center justify-center rounded-lg">
               <MusicIcon className="size-5" />
             </div>
-            <CardTitle className="text-xl">音乐账号管理</CardTitle>
+            <h1 className="text-xl leading-none font-semibold">音乐账号管理</h1>
             <CardDescription>登录管理账号以继续 · OpenMusic Meting</CardDescription>
           </CardHeader>
           <CardContent>
@@ -79,7 +82,21 @@ export function LoginPage({ onLogin }: LoginPageProps) {
                   </Alert>
                 )}
                 <FormField control={form.control} name="username" label="用户名">
-                  {field => <Input {...field} autoComplete="username" autoFocus />}
+                  {field => (
+                    <Input
+                      {...field}
+                      autoComplete="username"
+                      autoFocus
+                      onChange={event => {
+                        field.onChange(event)
+                        if (needsCode) {
+                          setNeedsCode(false)
+                          form.setValue('code', '')
+                          form.clearErrors('code')
+                        }
+                      }}
+                    />
+                  )}
                 </FormField>
                 <FormField control={form.control} name="password" label="密码">
                   {field => <PasswordInput {...field} autoComplete="current-password" />}
@@ -101,6 +118,6 @@ export function LoginPage({ onLogin }: LoginPageProps) {
         </Card>
         <p className="text-muted-foreground text-center text-xs">会话通过同源 HttpOnly Cookie 保护</p>
       </div>
-    </div>
+    </main>
   )
 }

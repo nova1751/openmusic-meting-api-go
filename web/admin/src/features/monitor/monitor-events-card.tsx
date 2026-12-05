@@ -3,7 +3,7 @@ import { HistoryIcon, RefreshCwIcon } from 'lucide-react'
 import { useState } from 'react'
 import { IconButton } from '@/components/icon-button'
 import { ResourceState } from '@/components/resource-state'
-import { StatusBadge, type StatusTone } from '@/components/status-badge'
+import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Item, ItemContent, ItemDescription, ItemGroup, ItemMedia, ItemTitle } from '@/components/ui/item'
@@ -14,22 +14,8 @@ import { useIsMobile } from '@/hooks/use-mobile'
 import { api } from '@/lib/api'
 import type { MonitorEvent } from '@/lib/api-types'
 import { MONITOR_EVENT_LIMIT, queries } from '@/lib/queries'
-import { platformLabel } from '@/lib/types'
-import { formatTime } from '@/lib/utils'
-
-const EVENTS: Record<MonitorEvent['type'], { label: string; tone: StatusTone }> = {
-  check_complete: { label: '检查完成', tone: 'neutral' },
-  cookie_refreshed: { label: '凭据已刷新', tone: 'success' },
-  cookie_invalid: { label: '账号失效', tone: 'danger' },
-  vip_lost: { label: '会员失效', tone: 'warning' },
-  webhook_sent: { label: 'Webhook', tone: 'neutral' },
-}
-
-function detail(entry: MonitorEvent) {
-  if (entry.type === 'check_complete') return `检查 ${entry.totalChecked ?? 0} 个账号，失败 ${entry.errors ?? 0} 个`
-  if (entry.type === 'webhook_sent') return entry.success ? '通知发送成功' : '通知发送失败'
-  return [entry.platform && platformLabel(entry.platform), entry.note].filter(Boolean).join(' · ') || '—'
-}
+import { cn, formatTime } from '@/lib/utils'
+import { MONITOR_EVENTS, monitorEventDetail } from './event-meta'
 
 interface ExtraPagesState {
   baseUpdatedAt: number
@@ -39,7 +25,7 @@ interface ExtraPagesState {
 
 export function MonitorEventsCard() {
   const isMobile = useIsMobile()
-  const { data, dataUpdatedAt, error, isPending, refetch } = useQuery(queries.monitorEvents())
+  const { data, dataUpdatedAt, error, isPending, isFetching, refetch } = useQuery(queries.monitorEvents())
   const [extraState, setExtraState] = useState<ExtraPagesState>({
     baseUpdatedAt: 0,
     items: [],
@@ -82,8 +68,8 @@ export function MonitorEventsCard() {
         <CardTitle>最近记录</CardTitle>
         {entries.length > 0 && <CardDescription>已加载 {entries.length} 条监测事件</CardDescription>}
         <CardAction>
-          <IconButton label="刷新记录" onClick={() => refetch()}>
-            <RefreshCwIcon />
+          <IconButton label="刷新记录" onClick={() => refetch()} disabled={isFetching}>
+            <RefreshCwIcon className={cn(isFetching && 'animate-spin')} />
           </IconButton>
         </CardAction>
       </CardHeader>
@@ -93,14 +79,15 @@ export function MonitorEventsCard() {
             {isMobile ? (
               <ItemGroup>
                 {entries.map(entry => {
-                  const event = EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                  const event = MONITOR_EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                  const text = monitorEventDetail(entry)
                   return (
                     <Item key={entry.id} size="sm" className="px-0" role="listitem">
                       <ItemMedia>
                         <StatusBadge tone={event.tone} className="w-20">{event.label}</StatusBadge>
                       </ItemMedia>
-                      <ItemContent>
-                        <ItemTitle className="font-normal">{detail(entry)}</ItemTitle>
+                      <ItemContent className="min-w-0">
+                        <ItemTitle className="font-normal break-words">{text}</ItemTitle>
                         <ItemDescription>{formatTime(entry.at)}</ItemDescription>
                       </ItemContent>
                     </Item>
@@ -118,13 +105,14 @@ export function MonitorEventsCard() {
                 </TableHeader>
                 <TableBody>
                   {entries.map(entry => {
-                    const event = EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                    const event = MONITOR_EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                    const text = monitorEventDetail(entry)
                     return (
                       <TableRow key={entry.id}>
                         <TableCell>
                           <StatusBadge tone={event.tone}>{event.label}</StatusBadge>
                         </TableCell>
-                        <TableCell>{detail(entry)}</TableCell>
+                        <TableCell className="max-w-md truncate" title={text}>{text}</TableCell>
                         <TableCell className="text-muted-foreground text-right text-xs tabular-nums">
                           {formatTime(entry.at)}
                         </TableCell>

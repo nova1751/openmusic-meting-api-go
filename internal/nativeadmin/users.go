@@ -62,7 +62,7 @@ func (a *Admin) createUser(w http.ResponseWriter, r *http.Request, s *session) {
 		writeError(w, http.StatusBadRequest, "密码需要 8 到 1024 个字符")
 		return
 	}
-	hash, err := hashPassword(input.Password)
+	hash, err := a.hashPassword(r.Context(), input.Password)
 	if err != nil {
 		a.internalError(w, r, err)
 		return
@@ -97,12 +97,16 @@ func (a *Admin) updateUser(w http.ResponseWriter, r *http.Request, s *session) {
 	}
 	var hash string
 	if input.Password != nil {
+		if username == s.username {
+			writeError(w, http.StatusBadRequest, "请前往「个人与安全」修改当前账号的密码")
+			return
+		}
 		if !validPassword(*input.Password) {
 			writeError(w, http.StatusBadRequest, "密码需要 8 到 1024 个字符")
 			return
 		}
 		var err error
-		if hash, err = hashPassword(*input.Password); err != nil {
+		if hash, err = a.hashPassword(r.Context(), *input.Password); err != nil {
 			a.internalError(w, r, err)
 			return
 		}

@@ -31,6 +31,7 @@ const (
 
 type Client struct {
 	http                        *http.Client
+	signerHTTP                  *http.Client
 	signer                      func() string
 	device, install             string
 	mobileDevice, mobileInstall string
@@ -41,6 +42,12 @@ type Client struct {
 func New(client *http.Client, signer func() string) *Client {
 	return &Client{http: client, signer: signer, device: deviceID(), install: deviceID(),
 		mobileDevice: deviceID(), mobileInstall: deviceID(), feeds: make(map[[32]byte]*feedState)}
+}
+
+// SetSignerClient configures a dedicated HTTP client for calling the external
+// Qishui signing service (e.g., one hardened against cloud metadata SSRF).
+func (c *Client) SetSignerClient(client *http.Client) {
+	c.signerHTTP = client
 }
 
 func deviceID() string {
@@ -172,7 +179,11 @@ func (c *Client) sign(ctx context.Context, target string, headers http.Header) e
 		Helios string `json:"X-Helios"`
 		Medusa string `json:"X-Medusa"`
 	}
-	if err := providerhttp.JSON(ctx, c.http, http.MethodPost, u.String(), nil, body, &result); err != nil {
+	signerClient := c.signerHTTP
+	if signerClient == nil {
+		signerClient = c.http
+	}
+	if err := providerhttp.JSON(ctx, signerClient, http.MethodPost, u.String(), nil, body, &result); err != nil {
 		return err
 	}
 	if !result.OK || result.Helios == "" || result.Medusa == "" || strings.ContainsAny(result.Helios+result.Medusa, "\r\n") ||

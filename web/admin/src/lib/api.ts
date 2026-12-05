@@ -27,6 +27,8 @@ type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export const API_ROOT = '/admin/api'
 const LOGIN = `${API_ROOT}/session`
 const DEFAULT_TIMEOUT_MS = 20_000
+/** Timeout for endpoints that wait on slow upstream music providers (Go handlers allow 25s–40s). */
+export const LONG_TIMEOUT_MS = 45_000
 
 export interface RequestOptions {
   signal?: AbortSignal

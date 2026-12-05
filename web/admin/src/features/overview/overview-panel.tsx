@@ -4,12 +4,12 @@ import {
   ArrowRightIcon,
   CircleAlertIcon,
   KeyRoundIcon,
+  LayersIcon,
   MusicIcon,
   PlayIcon,
   SettingsIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
-  UsersIcon,
 } from 'lucide-react'
 import { PageHeader } from '@/components/page-header'
 import { ResourceState } from '@/components/resource-state'
@@ -22,29 +22,16 @@ import { Spinner } from '@/components/ui/spinner'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api, ApiError } from '@/lib/api'
-import type { Account, MonitorEvent, Platform } from '@/lib/api-types'
+import type { Account, Platform } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
-import { PLATFORMS, platformLabel } from '@/lib/types'
+import { PLATFORMS } from '@/lib/types'
 import { formatTime } from '@/lib/utils'
+import { MONITOR_EVENTS, monitorEventDetail } from '@/features/monitor/event-meta'
 
 export type NavSection = 'overview' | 'accounts' | 'tokens' | 'monitor' | 'users' | 'settings' | 'security'
 
 interface OverviewPanelProps {
   onNavigate: (section: NavSection) => void
-}
-
-const EVENTS: Record<MonitorEvent['type'], { label: string; tone: StatusTone }> = {
-  check_complete: { label: '检查完成', tone: 'neutral' },
-  cookie_refreshed: { label: '凭据已刷新', tone: 'success' },
-  cookie_invalid: { label: '账号失效', tone: 'danger' },
-  vip_lost: { label: '会员失效', tone: 'warning' },
-  webhook_sent: { label: 'Webhook', tone: 'neutral' },
-}
-
-function eventDetail(entry: MonitorEvent) {
-  if (entry.type === 'check_complete') return `检查 ${entry.totalChecked ?? 0} 个账号，失败 ${entry.errors ?? 0} 个`
-  if (entry.type === 'webhook_sent') return entry.success ? '通知发送成功' : '通知发送失败'
-  return [entry.platform && platformLabel(entry.platform), entry.note].filter(Boolean).join(' · ') || '—'
 }
 
 function platformSummary(accounts: Account[], platform: Platform): { label: string; tone: StatusTone } {
@@ -105,7 +92,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           {pendingChallenges > 0 && (
             <Alert>
               <ShieldAlertIcon />
-              <AlertTitle>有 {pendingChallenges} 个 QQ 音乐账号等待交互验证</AlertTitle>
+              <AlertTitle className="line-clamp-none">有 {pendingChallenges} 个 QQ 音乐账号等待交互验证</AlertTitle>
               <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2">
                 <span>请前往音源账号页面在本机 Chrome 完成验证或重新扫码登录。</span>
                 <Button size="sm" variant="outline" onClick={() => onNavigate('accounts')}>
@@ -117,7 +104,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           {invalidCount > 0 && (
             <Alert variant="destructive">
               <CircleAlertIcon />
-              <AlertTitle>有 {invalidCount} 个已启用音源账号已失效</AlertTitle>
+              <AlertTitle className="line-clamp-none">有 {invalidCount} 个已启用音源账号已失效</AlertTitle>
               <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2">
                 <span>建议及时重新扫码登录、更新 Cookie 或尝试 QQ 续期，避免影响取链。</span>
                 <Button size="sm" variant="outline" onClick={() => onNavigate('accounts')}>
@@ -129,7 +116,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           {twoFactor.data?.enabled === false && (
             <Alert>
               <ShieldCheckIcon />
-              <AlertTitle>建议开启双重验证（2FA）</AlertTitle>
+              <AlertTitle className="line-clamp-none">建议开启双重验证（2FA）</AlertTitle>
               <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2">
                 <span>开启后登录和修改用户名/密码都将额外校验动态验证码，进一步提升后台安全性。</span>
                 <Button size="sm" variant="outline" onClick={() => onNavigate('security')}>
@@ -161,7 +148,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           <CardHeader className="px-4">
             <CardDescription>四平台覆盖</CardDescription>
             <CardAction>
-              <UsersIcon className="text-muted-foreground size-4" />
+              <LayersIcon className="text-muted-foreground size-4" />
             </CardAction>
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-x-3 gap-y-1.5 px-4 text-xs">
@@ -250,13 +237,14 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
                 </TableHeader>
                 <TableBody>
                   {recentEvents.map(entry => {
-                    const meta = EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                    const meta = MONITOR_EVENTS[entry.type] ?? { label: entry.type, tone: 'neutral' as const }
+                    const detail = monitorEventDetail(entry)
                     return (
                       <TableRow key={entry.id}>
                         <TableCell>
                           <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
                         </TableCell>
-                        <TableCell className="max-w-xs truncate">{eventDetail(entry)}</TableCell>
+                        <TableCell className="max-w-xs truncate" title={detail}>{detail}</TableCell>
                         <TableCell className="text-muted-foreground text-right text-xs tabular-nums">
                           {formatTime(entry.at)}
                         </TableCell>

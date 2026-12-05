@@ -239,9 +239,17 @@ func decryptAudio(source []byte, spadeA string) ([]byte, string, error) {
 		ivs > 200000 || len(senc.data) < 8+8*ivs {
 		return nil, "", errContainer
 	}
-	var plaintext []byte
+	totalPlain := 0
+	for _, size := range sizes {
+		if size < 0 || size > len(mdat.data)-totalPlain {
+			return nil, "", errContainer
+		}
+		totalPlain += size
+	}
+	// Compute chunk offsets without copying ciphertext first so we can allocate a
+	// single final output buffer (avoiding 4-5x memory amplification on large FLACs).
 	offsets := make([]int, n)
-	for chunk, r, index := 0, 0, 0; chunk < n; chunk++ {
+	for chunk, r, index, pos := 0, 0, 0, 0; chunk < n; chunk++ {
 		if index >= len(sizes) {
 			return nil, "", errContainer
 		}
@@ -249,45 +257,74 @@ func decryptAudio(source []byte, spadeA string) ([]byte, string, error) {
 			r++
 		}
 		cursor := int(binary.BigEndian.Uint32(stco.data[8+chunk*4:]))
-		offsets[chunk] = len(plaintext)
+		offsets[chunk] = pos
 		for samples := 0; samples < rules[r].count && index < len(sizes); samples++ {
 			size := sizes[index]
-			if size < 0 || cursor < mdat.offset+8 || cursor > mdat.offset+mdat.size ||
-				size > mdat.offset+mdat.size-cursor || len(plaintext)+size > len(mdat.data) {
+			if cursor < mdat.offset+8 || cursor > mdat.offset+mdat.size ||
+				size > mdat.offset+mdat.size-cursor {
 				return nil, "", errContainer
 			}
-			var iv [aes.BlockSize]byte
-			copy(iv[:8], senc.data[8+index*8:16+index*8])
-			start := len(plaintext)
-			plaintext = append(plaintext, source[cursor:cursor+size]...)
-			cipher.NewCTR(block, iv[:]).XORKeyStream(plaintext[start:], plaintext[start:])
 			cursor += size
+			pos += size
 			index++
 		}
 		if chunk == n-1 && index != len(sizes) {
 			return nil, "", errContainer
 		}
 	}
+
+	var out []byte
+	var mime string
+	var plainDst []byte
 	if i := bytes.Index(stsd.data, []byte("dfLa")); i >= 4 {
-		n := int(binary.BigEndian.Uint32(stsd.data[i-4:]))
-		if n >= 12 && n <= len(stsd.data)-(i-4) {
-			result := append([]byte("fLaC"), stsd.data[i+8:i-4+n]...)
-			return append(result, plaintext...), "audio/flac", nil
+		dflaSize := int(binary.BigEndian.Uint32(stsd.data[i-4:]))
+		if dflaSize >= 12 && dflaSize <= len(stsd.data)-(i-4) {
+			header := stsd.data[i+8 : i-4+dflaSize]
+			out = make([]byte, 4+len(header)+totalPlain)
+			copy(out, "fLaC")
+			copy(out[4:], header)
+			plainDst = out[4+len(header):]
+			mime = "audio/flac"
 		}
 	}
-	draft, err := cleanChildren(moov.data, offsets, 0)
-	if err != nil {
-		return nil, "", err
+	if mime == "" {
+		draft, err := cleanChildren(moov.data, offsets, 0)
+		if err != nil {
+			return nil, "", err
+		}
+		ftyp := findBox(source, 0, len(source), "ftyp")
+		for i := range offsets {
+			offsets[i] += ftyp.size + len(draft) + 16
+		}
+		tree, err := cleanChildren(moov.data, offsets, 0)
+		if err != nil {
+			return nil, "", err
+		}
+		moovBox := boxBytes("moov", tree)
+		mdatHeader := 8
+		out = make([]byte, ftyp.size+len(moovBox)+mdatHeader+totalPlain)
+		pos := copy(out, source[ftyp.offset:ftyp.offset+ftyp.size])
+		pos += copy(out[pos:], moovBox)
+		binary.BigEndian.PutUint32(out[pos:], uint32(mdatHeader+totalPlain))
+		copy(out[pos+4:], "mdat")
+		plainDst = out[pos+mdatHeader:]
+		mime = "audio/mp4"
 	}
-	ftyp := findBox(source, 0, len(source), "ftyp")
-	for i := range offsets {
-		offsets[i] += ftyp.size + len(draft) + 16
+
+	for chunk, r, index, pos := 0, 0, 0, 0; chunk < n; chunk++ {
+		for r+1 < len(rules) && rules[r+1].from <= chunk+1 {
+			r++
+		}
+		cursor := int(binary.BigEndian.Uint32(stco.data[8+chunk*4:]))
+		for samples := 0; samples < rules[r].count && index < len(sizes); samples++ {
+			size := sizes[index]
+			var iv [aes.BlockSize]byte
+			copy(iv[:8], senc.data[8+index*8:16+index*8])
+			cipher.NewCTR(block, iv[:]).XORKeyStream(plainDst[pos:pos+size], source[cursor:cursor+size])
+			cursor += size
+			pos += size
+			index++
+		}
 	}
-	tree, err := cleanChildren(moov.data, offsets, 0)
-	if err != nil {
-		return nil, "", err
-	}
-	prefix := append([]byte(nil), source[ftyp.offset:ftyp.offset+ftyp.size]...)
-	prefix = append(prefix, boxBytes("moov", tree)...)
-	return append(prefix, boxBytes("mdat", plaintext)...), "audio/mp4", nil
+	return out, mime, nil
 }

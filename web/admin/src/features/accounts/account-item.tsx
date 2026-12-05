@@ -35,13 +35,25 @@ export function AccountItem({ account, layout, hasChallenge, onOpenChallenge, on
     </Button>
   )
   const verifyButton = (
-    <Button size="sm" variant="outline" onClick={() => actions.verify.mutate()} disabled={actions.pending}>
+    <Button
+      size="sm"
+      variant="outline"
+      aria-label={`验证 ${name}`}
+      onClick={() => actions.verify.mutate()}
+      disabled={actions.pending}
+    >
       {actions.verify.isPending ? <Spinner /> : <ShieldCheckIcon />}
       验证
     </Button>
   )
   const refreshButton = account.platform === 'tencent' && (
-    <Button size="sm" variant="outline" onClick={() => actions.refresh.mutate()} disabled={actions.pending}>
+    <Button
+      size="sm"
+      variant="outline"
+      aria-label={`续期 ${name}`}
+      onClick={() => actions.refresh.mutate()}
+      disabled={actions.pending}
+    >
       {actions.refresh.isPending ? <Spinner /> : <RotateCwIcon />}
       续期
     </Button>
@@ -60,9 +72,11 @@ export function AccountItem({ account, layout, hasChallenge, onOpenChallenge, on
           </ItemTitle>
           <ItemDescription className="flex flex-wrap items-center gap-2">
             <AccountStatusBadges account={account} />
-            {account.valid === false && account.validationError && <span>{account.validationError}</span>}
+            {account.valid === false && account.validationError && (
+              <span className="text-destructive">{account.validationError}</span>
+            )}
             {account.validatedAt && <span>上次验证 {formatTime(account.validatedAt)}</span>}
-            {account.note && <span className="truncate">{account.note}</span>}
+            {account.note && <span className="truncate" title={account.note}>{account.note}</span>}
           </ItemDescription>
         </ItemContent>
         <ItemActions className="flex-wrap">
@@ -72,6 +86,7 @@ export function AccountItem({ account, layout, hasChallenge, onOpenChallenge, on
           <div className="flex items-center gap-2 pl-1">
             <Switch
               id={id}
+              aria-label={`启用 ${name}`}
               checked={account.active}
               onCheckedChange={active => actions.update.mutate({ active })}
               disabled={actions.pending}
@@ -97,7 +112,7 @@ export function AccountItem({ account, layout, hasChallenge, onOpenChallenge, on
               {account.valid === false && account.validationError && (
                 <span className="text-destructive">{account.validationError}</span>
               )}
-              {account.note && <span className="max-w-xs truncate">{account.note}</span>}
+              {account.note && <span className="max-w-xs truncate" title={account.note}>{account.note}</span>}
             </div>
           )}
         </TableCell>

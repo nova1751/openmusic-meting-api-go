@@ -146,9 +146,13 @@ func mergeLRC(lyrics, translation string) string {
 	if len(translations) == 0 {
 		return lyrics
 	}
-	var output []string
+	base := parseLRC(lyrics)
+	if len(base) == 0 {
+		return lyrics
+	}
+	output := make([]string, 0, len(base))
 	j := 0
-	for _, line := range parseLRC(lyrics) {
+	for _, line := range base {
 		for j+1 < len(translations) && translations[j].ms < line.ms {
 			j++
 		}

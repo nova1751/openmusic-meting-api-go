@@ -372,3 +372,71 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 		t.Fatalf("asset cache exceeded bound: size=%d max=%d", size, gw.maxAssets)
 	}
 }
+
+func TestGatewayCORSVaryCanonicalOriginAndSingleflightIsolation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var upstreamCalls atomic.Int32
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamCalls.Add(1)
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"url": "https://music.example/api?server=netease&type=url&id=1",
+			"pic": "https://music.example/api?server=netease&type=pic&id=1",
+			"lrc": "https://music.example/api?server=netease&type=lrc&id=1",
+		}})
+	})
+	gw, err := New(upstream, testGWToken, testGWSecret, Config{
+		PublicBase:  "https://MUSIC.EXAMPLE:443/",
+		Origins:     []string{"https://BLOG.EXAMPLE:443"},
+		Collections: []Collection{{Server: "netease", Type: "playlist", ID: "1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bgCtx, cancelBg := context.WithCancel(context.Background())
+	defer cancelBg()
+	gw.BindContext(bgCtx)
+
+	// Caller 1 cancels mid-flight; Caller 2 waiting on the same flight must still succeed.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	req1 := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=1", nil).WithContext(ctx1)
+	req1.Header.Set("X-Music-Origin-Key", testGWSecret)
+	req2 := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=1", nil)
+	req2.Header.Set("X-Music-Origin-Key", testGWSecret)
+	req2.Header.Set("Origin", "https://blog.example")
+
+	w1, w2 := httptest.NewRecorder(), httptest.NewRecorder()
+	var wg sync.WaitGroup
+	wg.Go(func() { gw.ServeHTTP(w1, req1) })
+	<-started
+	wg.Go(func() { gw.ServeHTTP(w2, req2) })
+	time.Sleep(25 * time.Millisecond)
+	cancel1()
+	close(release)
+	wg.Wait()
+
+	if w2.Code != http.StatusOK || upstreamCalls.Load() != 1 {
+		t.Fatalf("caller 2 poisoned or duplicated: code=%d calls=%d", w2.Code, upstreamCalls.Load())
+	}
+	if w2.Header().Get("Access-Control-Allow-Origin") != "https://blog.example" {
+		t.Fatalf("canonical origin check failed: %v", w2.Header())
+	}
+	// Requests without Origin must still include Vary: Origin to prevent CORS cache poisoning.
+	noOrigin := httptest.NewRecorder()
+	reqNoOrigin := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=1", nil)
+	reqNoOrigin.Header.Set("X-Music-Origin-Key", testGWSecret)
+	gw.ServeHTTP(noOrigin, reqNoOrigin)
+	if !strings.Contains(strings.Join(noOrigin.Header().Values("Vary"), ","), "Origin") {
+		t.Fatalf("missing Vary: Origin without Origin header: %v", noOrigin.Header())
+	}
+	if noOrigin.Header().Get("X-Frame-Options") != "DENY" || noOrigin.Header().Get("Referrer-Policy") != "no-referrer" {
+		t.Fatalf("missing gateway security headers: %v", noOrigin.Header())
+	}
+}

@@ -66,6 +66,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.Admin.ServeHTTP(w, r)
 		return
 	}
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	if r.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
@@ -92,6 +95,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path {
 	case "/":
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.NotFound(w, r)
 			return
@@ -100,6 +104,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/api", "/test", "/admin/openmusic", "/admin/fm", "/audio/qishui", "/admin/contribute", "/admin/contributions", "/admin/contributions/revoke":
 		s.programmatic(w, r)
 	default:
+		w.Header().Set("Cache-Control", "no-store")
 		fail(w, 404, "NOT_FOUND", "接口不存在")
 	}
 }
@@ -261,6 +266,10 @@ func (s *Server) roomFM(w http.ResponseWriter, r *http.Request, body []byte) {
 	}
 	if json.Unmarshal(body, &input) != nil {
 		fail(w, 400, "INVALID_REQUEST", "请求格式无效")
+		return
+	}
+	if len(input.ExcludeIDs) > 500 {
+		fail(w, 400, "INVALID_FM_REQUEST", "排除歌曲数量超过上限")
 		return
 	}
 	platform := valueOr(normalized(input.Platform), "netease")

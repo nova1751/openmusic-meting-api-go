@@ -13,7 +13,7 @@ export function TwoFactorCard() {
     <Card className="self-start">
       <CardHeader>
         <CardTitle>双重验证</CardTitle>
-        <CardDescription>登录和修改密码时额外要求验证器中的动态验证码。</CardDescription>
+        <CardDescription>登录、修改用户名或密码时额外要求验证器中的动态验证码。</CardDescription>
         {enabled !== undefined && (
           <CardAction>
             <StatusBadge tone={enabled ? 'success' : 'neutral'}>{enabled ? '已启用' : '未启用'}</StatusBadge>

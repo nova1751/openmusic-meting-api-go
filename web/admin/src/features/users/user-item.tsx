@@ -1,5 +1,4 @@
 import { EllipsisIcon, KeyRoundIcon, PencilIcon, ShieldCheckIcon, ShieldIcon, Trash2Icon, UserIcon } from 'lucide-react'
-import { useState } from 'react'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,21 +18,19 @@ import type { Role, UpdateUserRequest, User } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { ROLE_LABELS } from '@/lib/types'
 import { formatTime } from '@/lib/utils'
-import { RenameUserDialog } from './rename-user-dialog'
-import { ResetPasswordDialog } from './reset-password-dialog'
 
 interface UserItemProps {
   user: User
   layout: 'row' | 'card'
-  /** The signed-in user cannot demote, rename-in-place or delete themselves here. */
+  /** The signed-in user cannot demote, rename, reset password or delete themselves here. */
   isSelf: boolean
   onOpenSecurity?: () => void
+  onRename: () => void
+  onResetPassword: () => void
 }
 
-export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps) {
+export function UserItem({ user, layout, isSelf, onOpenSecurity, onRename, onResetPassword }: UserItemProps) {
   const confirm = useConfirm()
-  const [renaming, setRenaming] = useState(false)
-  const [resetting, setResetting] = useState(false)
   const path = `/users/${segment(user.username)}`
   const nextRole: Role = user.role === 'admin' ? 'user' : 'admin'
 
@@ -76,7 +73,7 @@ export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps
             前往个人与安全
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem disabled={isSelf} onSelect={() => setRenaming(true)}>
+          <DropdownMenuItem disabled={isSelf} onSelect={onRename}>
             <PencilIcon />
             修改用户名
           </DropdownMenuItem>
@@ -85,7 +82,7 @@ export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps
           <ShieldIcon />
           设为{ROLE_LABELS[nextRole]}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => setResetting(true)}>
+        <DropdownMenuItem disabled={isSelf} onSelect={onResetPassword}>
           <KeyRoundIcon />
           重置密码
         </DropdownMenuItem>
@@ -104,8 +101,8 @@ export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps
         <ItemMedia variant="icon">
           <UserIcon />
         </ItemMedia>
-        <ItemContent>
-          <ItemTitle className="flex-wrap">
+        <ItemContent className="min-w-0">
+          <ItemTitle className="flex-wrap break-all">
             {user.username}
             <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>{ROLE_LABELS[user.role]}</Badge>
             {user.twoFactorEnabled && <StatusBadge tone="success">双重验证</StatusBadge>}
@@ -116,37 +113,31 @@ export function UserItem({ user, layout, isSelf, onOpenSecurity }: UserItemProps
           </ItemDescription>
         </ItemContent>
         <ItemActions>{menu}</ItemActions>
-        {renaming && <RenameUserDialog user={user} onClose={() => setRenaming(false)} />}
-        {resetting && <ResetPasswordDialog user={user} onClose={() => setResetting(false)} />}
       </Item>
     )
   }
 
   return (
-    <>
-      <TableRow>
-        <TableCell>
-          <div className="flex items-center gap-2">
-            <span className="font-medium">{user.username}</span>
-            {isSelf && <Badge variant="outline">当前账号</Badge>}
-          </div>
-          <div className="text-muted-foreground mt-0.5 text-xs tabular-nums">
-            {user.createdBy ? `${user.createdBy} ` : ''}创建于 {formatTime(user.createdAt)}
-          </div>
-        </TableCell>
-        <TableCell>
-          <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>{ROLE_LABELS[user.role]}</Badge>
-        </TableCell>
-        <TableCell>
-          <StatusBadge tone={user.twoFactorEnabled ? 'success' : 'neutral'}>
-            {user.twoFactorEnabled ? '已开启' : '未开启'}
-          </StatusBadge>
-        </TableCell>
-        <TableCell className="text-muted-foreground text-xs tabular-nums">{formatTime(user.lastLoginAt)}</TableCell>
-        <TableCell className="text-right">{menu}</TableCell>
-      </TableRow>
-      {renaming && <RenameUserDialog user={user} onClose={() => setRenaming(false)} />}
-      {resetting && <ResetPasswordDialog user={user} onClose={() => setResetting(false)} />}
-    </>
+    <TableRow>
+      <TableCell>
+        <div className="flex items-center gap-2">
+          <span className="max-w-xs truncate font-medium" title={user.username}>{user.username}</span>
+          {isSelf && <Badge variant="outline">当前账号</Badge>}
+        </div>
+        <div className="text-muted-foreground mt-0.5 text-xs tabular-nums">
+          {user.createdBy ? `${user.createdBy} ` : ''}创建于 {formatTime(user.createdAt)}
+        </div>
+      </TableCell>
+      <TableCell>
+        <Badge variant={user.role === 'admin' ? 'default' : 'secondary'}>{ROLE_LABELS[user.role]}</Badge>
+      </TableCell>
+      <TableCell>
+        <StatusBadge tone={user.twoFactorEnabled ? 'success' : 'neutral'}>
+          {user.twoFactorEnabled ? '已开启' : '未开启'}
+        </StatusBadge>
+      </TableCell>
+      <TableCell className="text-muted-foreground text-xs tabular-nums">{formatTime(user.lastLoginAt)}</TableCell>
+      <TableCell className="text-right">{menu}</TableCell>
+    </TableRow>
   )
 }

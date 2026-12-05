@@ -110,7 +110,7 @@ func (c *Client) programs(ctx context.Context, req music.Request) (music.Result,
 			if !rateLimited(err) || attempt == 2 {
 				break
 			}
-			if err := wait(ctx, c.djPageDelay*2*time.Duration(attempt+1)); err != nil {
+			if err := wait(ctx, max(c.djPageDelay*2, 500*time.Millisecond)*time.Duration(attempt+1)); err != nil {
 				return music.Result{}, err
 			}
 		}
@@ -130,7 +130,7 @@ func (c *Client) programs(ctx context.Context, req music.Request) (music.Result,
 		}
 		count := int64(len(reply.Programs))
 		offset += count
-		if req.Page.Explicit || len(result.Items) == previous ||
+		if req.Page.Explicit || len(result.Items) == previous || len(result.Items) >= 10000 ||
 			(reply.More != nil && !*reply.More) || (reply.Count > 0 && offset >= reply.Count) ||
 			(reply.More == nil && reply.Count <= 0 && count < limit) {
 			return result, nil

@@ -14,9 +14,10 @@ import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { api } from '@/lib/api'
-import type { CreateTokenRequest, CreateTokenResponse } from '@/lib/api-types'
+import type { CreateTokenRequest, CreateTokenResponse, Token } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { CreatedToken } from './created-token'
+import { RenameTokenDialog } from './rename-token-dialog'
 import { tokenNameSchema, type TokenNameValues } from './schemas'
 import { TokenItem } from './token-item'
 
@@ -24,6 +25,7 @@ export function TokensPanel() {
   const isMobile = useIsMobile()
   const tokens = useQuery(queries.tokens())
   const [secret, setSecret] = useState('')
+  const [renamingToken, setRenamingToken] = useState<Token | null>(null)
   const form = useForm<TokenNameValues>({ resolver: zodResolver(tokenNameSchema), defaultValues: { name: '' } })
   const create = useApiMutation({
     mutationFn: (body: CreateTokenRequest) => api.post<CreateTokenResponse>('/tokens', body),
@@ -56,13 +58,13 @@ export function TokensPanel() {
         </form>
       </div>
 
-      {secret && <CreatedToken token={secret} onDismiss={() => setSecret('')} />}
+      {secret && <CreatedToken key={secret} token={secret} onDismiss={() => setSecret('')} />}
 
       {tokens.data && tokens.data.length > 0 ? (
         isMobile ? (
           <ItemGroup className="gap-3">
             {tokens.data.map(token => (
-              <TokenItem key={token.id} token={token} layout="card" />
+              <TokenItem key={token.id} token={token} layout="card" onRename={() => setRenamingToken(token)} />
             ))}
           </ItemGroup>
         ) : (
@@ -79,7 +81,7 @@ export function TokensPanel() {
               </TableHeader>
               <TableBody>
                 {tokens.data.map(token => (
-                  <TokenItem key={token.id} token={token} layout="row" />
+                  <TokenItem key={token.id} token={token} layout="row" onRename={() => setRenamingToken(token)} />
                 ))}
               </TableBody>
             </Table>
@@ -109,6 +111,8 @@ export function TokensPanel() {
           <p>请勿将 API Token 暴露在浏览器前端代码中，仅在服务端或私有站点网关中使用。</p>
         </div>
       </GuideCollapsible>
+
+      {renamingToken && <RenameTokenDialog token={renamingToken} onClose={() => setRenamingToken(null)} />}
     </div>
   )
 }

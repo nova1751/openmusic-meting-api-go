@@ -84,4 +84,21 @@ describe('LoginPage', () => {
     expect(await screen.findByText('登录失败或账号暂时锁定')).toBeInTheDocument()
     expect(onLogin).not.toHaveBeenCalled()
   })
+
+  it('blocks incomplete 2FA codes and resets 2FA prompt when switching usernames', async () => {
+    respond(200, { require2FA: true, session: null } satisfies LoginResponse)
+    const { user } = renderLogin()
+    await user.type(screen.getByLabelText('用户名'), 'admin')
+    await user.type(screen.getByLabelText('密码'), 'secret-password')
+    await user.click(screen.getByRole('button', { name: '登录' }))
+
+    const code = await screen.findByLabelText('双重验证码')
+    await user.type(code, '123')
+    await user.click(screen.getByRole('button', { name: '登录' }))
+    expect(await screen.findByText('请输入 6 位数字验证码')).toBeInTheDocument()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await user.type(screen.getByLabelText('用户名'), '2')
+    expect(screen.queryByLabelText('双重验证码')).not.toBeInTheDocument()
+  })
 })

@@ -35,6 +35,9 @@ func (q *QRSession) Close()      { q.cancel() }
 func (q *QRSession) Poll() (status, cookie string) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.status == "confirmed" {
+		return q.status, q.cookie
+	}
 	if time.Now().After(q.expires) {
 		return "expired", ""
 	}

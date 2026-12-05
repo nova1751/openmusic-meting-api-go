@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +28,7 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/nativeadmin"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
 	"github.com/nova1751/openmusic-meting-api-go/internal/nodeimport"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 	"github.com/nova1751/openmusic-meting-api-go/internal/qishui"
 	"github.com/nova1751/openmusic-meting-api-go/internal/sitegateway"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
@@ -36,19 +39,95 @@ var version = "dev"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print the Meting version")
+	healthcheck := flag.Bool("healthcheck", false, "check local /readyz readiness and exit")
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return
 	}
+	if *healthcheck {
+		os.Exit(runHealthcheck())
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	slog.SetDefault(logger)
+	configureMemoryLimit(logger)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, logger); err != nil {
 		logger.Error("server stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func runHealthcheck() int {
+	addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
+	if addr == "" {
+		port := strings.TrimSpace(os.Getenv("PORT"))
+		if port == "" {
+			port = "3000"
+		}
+		addr = net.JoinHostPort("127.0.0.1", port)
+	} else if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/readyz", nil)
+	if err != nil {
+		return 1
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return 1
+	}
+	providerhttp.DrainAndClose(resp.Body)
+	if resp.StatusCode == http.StatusOK {
+		return 0
+	}
+	return 1
+}
+
+// configureMemoryLimit applies a conservative Go soft memory limit on constrained
+// Linux hosts (<= 1 GiB RAM) when GOMEMLIMIT is not explicitly set.
+func configureMemoryLimit(logger *slog.Logger) {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return
+	}
+	totalBytes := detectLinuxMemoryLimit()
+	if totalBytes <= 0 || totalBytes > 1<<30 {
+		return
+	}
+	soft := max(totalBytes*3/4, 128<<20)
+	debug.SetMemoryLimit(soft)
+	logger.Info("configured automatic Go memory limit", "limit_mib", soft>>20, "detected_mib", totalBytes>>20)
+}
+
+func detectLinuxMemoryLimit() int64 {
+	// Prefer cgroup v2 memory.max when running inside a container limit.
+	if raw, err := os.ReadFile("/sys/fs/cgroup/memory.max"); err == nil {
+		text := strings.TrimSpace(string(raw))
+		if text != "" && text != "max" {
+			if n, err := strconv.ParseInt(text, 10, 64); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+			fields := strings.Fields(rest)
+			if len(fields) >= 1 {
+				if kib, err := strconv.ParseInt(fields[0], 10, 64); err == nil && kib > 0 {
+					return kib << 10
+				}
+			}
+			break
+		}
+	}
+	return 0
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
@@ -77,6 +156,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	defer client.CloseIdleConnections()
 	audioClient := upstreamClient(60*time.Second, true)
 	defer audioClient.CloseIdleConnections()
+	serviceClient := providerhttp.SafeServiceClient(12 * time.Second)
+	defer serviceClient.CloseIdleConnections()
 	// Settings saved in the admin take precedence over the environment.
 	setting := func(stored func(store.Settings) string, fallback string) func() string {
 		return func() string {
@@ -93,7 +174,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	neteaseClient := netease.New(client, cfg.DJPageDelay)
 	qqClient, kgClient, qsClient := tencent.New(client), kugou.New(client), qishui.New(client, signer)
+	qsClient.SetSignerClient(serviceClient)
 	media := qishui.NewAudio(audioClient)
+	defer media.Close()
 	if cfg.DataDir != "" {
 		if err := media.EnableDiskCache(filepath.Join(cfg.DataDir, "qishui-audio-cache")); err != nil {
 			logger.Warn("Qishui media disk cache could not be enabled", "error", err)
@@ -101,7 +184,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	options := httpapi.Options{
 		Verifier:    auth.New(cfg.Token, cfg.RequireAssertion),
-		LoudnessURL: loudness, LoudnessClient: client,
+		LoudnessURL: loudness, LoudnessClient: serviceClient,
 		Sources:    map[string]httpapi.Source{},
 		Audio:      media,
 		PublicBase: cfg.PublicBase,
@@ -183,6 +266,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 
 	var background sync.WaitGroup
 	backgroundCtx, stopBackground := context.WithCancel(ctx)
+	if gateway != nil {
+		gateway.BindContext(backgroundCtx)
+	}
 	if admin != nil {
 		background.Go(func() { admin.RunBackups(backgroundCtx) })
 		background.Go(func() { admin.RunMonitor(backgroundCtx) })
@@ -208,14 +294,25 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	timeout, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	var shutdownMu sync.Mutex
+	var shutdownWG sync.WaitGroup
 	for _, server := range servers {
-		if err := server.Shutdown(timeout); err != nil {
-			_ = server.Close()
-			if runErr == nil {
-				runErr = fmt.Errorf("shutdown: %w", err)
+		shutdownWG.Go(func() {
+			if err := server.Shutdown(timeout); err != nil {
+				_ = server.Close()
+				shutdownMu.Lock()
+				if runErr == nil {
+					runErr = fmt.Errorf("shutdown: %w", err)
+				}
+				shutdownMu.Unlock()
 			}
-		}
+		})
 	}
+	shutdownWG.Wait()
+	if admin != nil {
+		admin.Close()
+	}
+	media.Close()
 	stopBackground()
 	background.Wait()
 	return runErr
@@ -404,7 +501,7 @@ func upstreamClient(timeout time.Duration, useEnvProxy bool) *http.Client {
 		DialContext:       (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2: true, MaxIdleConns: 64, MaxIdleConnsPerHost: 16, MaxConnsPerHost: 50,
 		IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 5 * time.Second,
-		ResponseHeaderTimeout: 20 * time.Second, ExpectContinueTimeout: time.Second,
+		ResponseHeaderTimeout: min(timeout, 15*time.Second), ExpectContinueTimeout: time.Second,
 	}
 	if useEnvProxy {
 		transport.Proxy = http.ProxyFromEnvironment

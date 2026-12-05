@@ -22,23 +22,35 @@ type User struct {
 	LastLoginAt *int64
 }
 
-const userColumns = `id, username, role, password_hash, COALESCE(totp_secret, ''), totp_step, created_by, created_at, last_login_at`
+const (
+	userColumns   = `id, username, role, password_hash, COALESCE(totp_secret, ''), totp_step, created_by, created_at, last_login_at`
+	totpSecretAAD = "store:totp_secret:v1"
+)
 
 type scanner interface{ Scan(...any) error }
 
-func scanUser(row scanner) (User, error) {
+func scanUser(row scanner, key []byte) (User, error) {
 	var u User
 	var lastLogin sql.NullInt64
 	err := row.Scan(&u.ID, &u.Username, &u.Role, &u.PasswordHash, &u.TOTPSecret, &u.TOTPStep, &u.CreatedBy, &u.CreatedAt, &lastLogin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
+	if err != nil {
+		return u, err
+	}
+	if u.TOTPSecret != "" {
+		u.TOTPSecret, err = OpenSecret(key, totpSecretAAD, u.TOTPSecret)
+		if err != nil {
+			return u, err
+		}
+	}
 	u.LastLoginAt = nullInt(lastLogin)
-	return u, err
+	return u, nil
 }
 
 func (s *Store) User(ctx context.Context, username string) (User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE username = ?", username))
+	return scanUser(s.db.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE username = ?", username), s.key)
 }
 
 func (s *Store) Users(ctx context.Context) ([]User, error) {
@@ -49,7 +61,7 @@ func (s *Store) Users(ctx context.Context) ([]User, error) {
 	defer rows.Close()
 	users := []User{}
 	for rows.Next() {
-		u, err := scanUser(rows)
+		u, err := scanUser(rows, s.key)
 		if err != nil {
 			return nil, err
 		}
@@ -68,13 +80,24 @@ func (s *Store) CreateUser(ctx context.Context, u User) (User, error) {
 	if u.CreatedAt == 0 {
 		u.CreatedAt = s.millis()
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error { return insertUser(ctx, tx, &u) })
+	err := s.tx(ctx, func(tx *sql.Tx) error { return insertUser(ctx, tx, s.key, &u) })
 	return u, err
 }
 
-func insertUser(ctx context.Context, tx *sql.Tx, u *User) error {
+func sealOptional(key []byte, aad, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
+	return SealSecret(key, aad, value)
+}
+
+func insertUser(ctx context.Context, tx *sql.Tx, key []byte, u *User) error {
+	sealedTOTP, err := sealOptional(key, totpSecretAAD, u.TOTPSecret)
+	if err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO users (username, role, password_hash, totp_secret, totp_step, created_by, created_at, last_login_at)
-		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`, u.Username, u.Role, u.PasswordHash, u.TOTPSecret, u.TOTPStep, u.CreatedBy, u.CreatedAt, u.LastLoginAt)
+		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?)`, u.Username, u.Role, u.PasswordHash, sealedTOTP, u.TOTPStep, u.CreatedBy, u.CreatedAt, u.LastLoginAt)
 	if isUnique(err) {
 		return ErrConflict
 	}
@@ -91,15 +114,19 @@ func (s *Store) UpdateUser(ctx context.Context, username string, change func(*Us
 	var u User
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		u, err = scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE username = ?", username))
+		u, err = scanUser(tx.QueryRowContext(ctx, "SELECT "+userColumns+" FROM users WHERE username = ?", username), s.key)
 		if err != nil {
 			return err
 		}
 		if err := change(&u); err != nil {
 			return err
 		}
+		sealedTOTP, err := sealOptional(s.key, totpSecretAAD, u.TOTPSecret)
+		if err != nil {
+			return err
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE users SET username = ?, role = ?, password_hash = ?, totp_secret = NULLIF(?, ''), totp_step = ?
-			WHERE id = ?`, u.Username, u.Role, u.PasswordHash, u.TOTPSecret, u.TOTPStep, u.ID)
+			WHERE id = ?`, u.Username, u.Role, u.PasswordHash, sealedTOTP, u.TOTPStep, u.ID)
 		if isUnique(err) {
 			return ErrConflict
 		}

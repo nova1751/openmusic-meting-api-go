@@ -7,8 +7,14 @@ services:
     build:
       context: .
     network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       LISTEN_ADDR: 127.0.0.1:${PORT:-3000}
+      GOMEMLIMIT: ${GOMEMLIMIT:-384MiB}
       METING_DATA_DIR: /data
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?Set PUBLIC_BASE_URL to the public HTTPS address}
       METING_NATIVE_ADMIN: ${METING_NATIVE_ADMIN:-true}
@@ -25,7 +31,7 @@ services:
       - "${METING_DATA_PATH:-meting-data}:/data"
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-Y", "off", "-q", "-O", "/dev/null", "http://127.0.0.1:${PORT:-3000}/readyz"]
+      test: ["CMD", "/usr/local/bin/meting", "-healthcheck"]
       interval: 15s
       timeout: 4s
       retries: 5

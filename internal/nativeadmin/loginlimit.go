@@ -15,10 +15,15 @@ const (
 	maxLoginFails = 5
 	// maxClientFails wrong passwords from one client, for any usernames, lock the client.
 	maxClientFails = 20
-	loginWindow    = 15 * time.Minute
-	lockout        = 15 * time.Minute
+	// maxTOTPFails wrong 2FA codes after a valid password lock TOTP for that username.
+	maxTOTPFails = 5
+	loginWindow  = 15 * time.Minute
+	lockout      = 15 * time.Minute
 	// passwordChecks bounds concurrent password hashing (about 19 MiB each).
 	passwordChecks = 4
+
+	maxLimiterEntries = 10_000
+	pruneInterval     = 30 * time.Second
 )
 
 // clientAddress identifies the browser behind the reverse proxy. The admin
@@ -73,15 +78,24 @@ func (f failures) add(now time.Time, limit int) failures {
 // loginLimiter slows password guessing without letting one client lock the
 // account for everybody else: a username is locked only for the client that
 // guessed wrong, and a client that guesses many usernames is locked itself.
+// Once a password succeeds, TOTP failures are also bounded per username to
+// prevent distributed IP-rotating brute force without exposing unauthenticated DoS.
 type loginLimiter struct {
-	mu      sync.Mutex
-	pairs   map[[32]byte]failures
-	clients map[string]failures
-	now     func() time.Time
+	mu        sync.Mutex
+	pairs     map[[32]byte]failures
+	clients   map[string]failures
+	totp      map[string]failures
+	lastPrune time.Time
+	now       func() time.Time
 }
 
 func newLoginLimiter() *loginLimiter {
-	return &loginLimiter{pairs: map[[32]byte]failures{}, clients: map[string]failures{}, now: time.Now}
+	return &loginLimiter{
+		pairs:   map[[32]byte]failures{},
+		clients: map[string]failures{},
+		totp:    map[string]failures{},
+		now:     time.Now,
+	}
 }
 
 func pairKey(username, client string) [32]byte {
@@ -95,6 +109,12 @@ func (l *loginLimiter) locked(username, client string) bool {
 	return l.pairs[pairKey(username, client)].lockedUntil.After(now) || l.clients[client].lockedUntil.After(now)
 }
 
+func (l *loginLimiter) lockedTOTP(username string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.totp[username].lockedUntil.After(l.now())
+}
+
 func (l *loginLimiter) failed(username, client string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -102,9 +122,15 @@ func (l *loginLimiter) failed(username, client string) {
 	key := pairKey(username, client)
 	l.pairs[key] = l.pairs[key].add(now, maxLoginFails)
 	l.clients[client] = l.clients[client].add(now, maxClientFails)
-	if len(l.pairs)+len(l.clients) > 10_000 {
-		l.prune(now)
-	}
+	l.maintainLocked(now)
+}
+
+func (l *loginLimiter) failedTOTP(username string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	l.totp[username] = l.totp[username].add(now, maxTOTPFails)
+	l.maintainLocked(now)
 }
 
 // succeeded forgets the pair's failures; the client's count still expires on its own.
@@ -112,6 +138,20 @@ func (l *loginLimiter) succeeded(username, client string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	delete(l.pairs, pairKey(username, client))
+	delete(l.totp, username)
+}
+
+func (l *loginLimiter) maintainLocked(now time.Time) {
+	if len(l.pairs) <= maxLimiterEntries && len(l.clients) <= maxLimiterEntries && len(l.totp) <= maxLimiterEntries {
+		return
+	}
+	if now.Sub(l.lastPrune) >= pruneInterval {
+		l.prune(now)
+		l.lastPrune = now
+	}
+	evictExcess(l.pairs, maxLimiterEntries, now)
+	evictExcess(l.clients, maxLimiterEntries, now)
+	evictExcess(l.totp, maxLimiterEntries, now)
 }
 
 func (l *loginLimiter) prune(now time.Time) {
@@ -125,5 +165,33 @@ func (l *loginLimiter) prune(now time.Time) {
 		if stale(f) {
 			delete(l.clients, key)
 		}
+	}
+	for key, f := range l.totp {
+		if stale(f) {
+			delete(l.totp, key)
+		}
+	}
+}
+
+// evictExcess bounds a failure map in O(N) only when saturated, preferring
+// unlocked entries so active lockouts are preserved while preventing O(N^2) stalls.
+func evictExcess[K comparable](m map[K]failures, limit int, now time.Time) {
+	if len(m) <= limit {
+		return
+	}
+	target := limit - limit/4
+	for key, f := range m {
+		if len(m) <= target {
+			return
+		}
+		if !f.lockedUntil.After(now) {
+			delete(m, key)
+		}
+	}
+	for key := range m {
+		if len(m) <= target {
+			return
+		}
+		delete(m, key)
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
@@ -20,7 +19,7 @@ type played struct {
 }
 
 type feedState struct {
-	mu      sync.Mutex
+	sem     chan struct{}
 	created time.Time
 	first   bool
 	recent  []played
@@ -62,7 +61,7 @@ func (c *Client) feed(cookie, mode string) *feedState {
 		}
 		delete(c.feeds, evict)
 	}
-	state := &feedState{created: time.Now(), first: true, recent: []played{}}
+	state := &feedState{sem: make(chan struct{}, 1), created: time.Now(), first: true, recent: []played{}}
 	c.feeds[key] = state
 	return state
 }
@@ -73,8 +72,12 @@ func (c *Client) fm(ctx context.Context, req music.Request) (music.Result, error
 	}
 	mode := strings.TrimSpace(req.ID)
 	state := c.feed(req.Cookie, mode)
-	state.mu.Lock()
-	defer state.mu.Unlock()
+	select {
+	case state.sem <- struct{}{}:
+		defer func() { <-state.sem }()
+	case <-ctx.Done():
+		return music.Result{}, ctx.Err()
+	}
 	body := map[string]any{"feed_counts": map[string]int{"mix_session_count": 1},
 		"is_did_first_request": false, "is_first_request": state.first, "played_media": state.recent}
 	if mode == "" || strings.EqualFold(mode, "default") {

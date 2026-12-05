@@ -50,7 +50,7 @@ const (
 )
 
 const pagePolicy = "default-src 'self'; script-src 'self' 'nonce-%[1]s'; style-src 'self' 'nonce-%[1]s'; " +
-	"img-src 'self'; frame-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	"img-src 'self'; object-src 'none'; frame-src 'none'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 // servePage writes the single-page app shell with a fresh nonce. Radix UI
 // injects <style> elements at runtime, which a plain 'self' policy rejects.

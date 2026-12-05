@@ -7,8 +7,10 @@ import { z } from 'zod'
 /** Number of Unicode code points, matching Go's utf8.RuneCountInString. */
 export const charCount = (value: string) => [...value].length
 
+const UTF8_ENCODER = new TextEncoder()
+
 /** Size in UTF-8 bytes, matching Go's len for a string. */
-export const utf8Length = (value: string) => new TextEncoder().encode(value).length
+export const utf8Length = (value: string) => UTF8_ENCODER.encode(value).length
 
 const maxChars = (limit: number, message: string) =>
   z.string().refine(value => charCount(value) <= limit, message)

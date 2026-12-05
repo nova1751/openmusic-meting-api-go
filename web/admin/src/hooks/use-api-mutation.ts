@@ -5,8 +5,10 @@ import { errorMessage } from '@/lib/utils'
 
 interface ApiMutationOptions<TData, TVariables> {
   mutationFn: (variables: TVariables) => Promise<TData>
-  /** Query key prefixes refetched after success. */
+  /** Query keys refetched after success. */
   invalidate?: QueryKey[]
+  /** When true, only exact query keys are invalidated rather than matching prefixes. */
+  exactInvalidate?: boolean
   /** Success toast; a function may return undefined to stay quiet. */
   success?: string | ((data: TData, variables: TVariables) => string | undefined)
   onSuccess?: (data: TData, variables: TVariables) => void
@@ -22,6 +24,7 @@ interface ApiMutationOptions<TData, TVariables> {
 export function useApiMutation<TData = void, TVariables = void>({
   mutationFn,
   invalidate = [],
+  exactInvalidate = false,
   success,
   onSuccess,
   onError,
@@ -30,7 +33,11 @@ export function useApiMutation<TData = void, TVariables = void>({
   return useMutation({
     mutationFn,
     onSuccess: async (data, variables) => {
-      await Promise.all(invalidate.map(queryKey => queryClient.invalidateQueries({ queryKey })))
+      await Promise.all(
+        invalidate.map(queryKey =>
+          queryClient.invalidateQueries(exactInvalidate ? { queryKey, exact: true } : { queryKey }),
+        ),
+      )
       const message = typeof success === 'function' ? success(data, variables) : success
       if (message) toast.success(message)
       onSuccess?.(data, variables)

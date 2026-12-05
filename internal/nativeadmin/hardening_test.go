@@ -3,9 +3,12 @@ package nativeadmin
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -431,4 +434,83 @@ func TestOverviewEndpointAggregatesDashboardState(t *testing.T) {
 	if ov.Challenges == nil || ov.TwoFactor.Enabled {
 		t.Fatalf("challenges/2fa: %+v %+v", ov.Challenges, ov.TwoFactor)
 	}
+}
+
+func TestSecurityHardeningV09(t *testing.T) {
+	// 1. Login limiter bounds maps under distributed flood and locks TOTP per username.
+	limiter := newLoginLimiter()
+	for i := range maxLimiterEntries + 500 {
+		limiter.failed("victim", fmt.Sprintf("203.0.113.%d", i))
+	}
+	if len(limiter.pairs) > maxLimiterEntries || len(limiter.clients) > maxLimiterEntries {
+		t.Fatalf("limiter grew past cap: pairs=%d clients=%d", len(limiter.pairs), len(limiter.clients))
+	}
+	for range maxTOTPFails {
+		limiter.failedTOTP("alice")
+	}
+	if !limiter.lockedTOTP("alice") {
+		t.Fatal("expected per-username TOTP lock after repeated failures")
+	}
+	limiter.succeeded("alice", "198.51.100.1")
+	if limiter.lockedTOTP("alice") {
+		t.Fatal("expected TOTP lock cleared after successful login")
+	}
+
+	// 2. RoleUser sessions cannot starve RoleAdmin logins, and session cookies scope to /admin/api.
+	st := newSessionStore()
+	for i := range maxSessions + 10 {
+		w := httptest.NewRecorder()
+		if _, err := st.create(w, fmt.Sprintf("user-%d", i), string(adminapi.RoleUser)); err != nil {
+			t.Fatalf("user %d create failed: %v", i, err)
+		}
+	}
+	adminRec := httptest.NewRecorder()
+	if _, err := st.create(adminRec, "root", string(adminapi.RoleAdmin)); err != nil {
+		t.Fatalf("admin login starved by regular users: %v", err)
+	}
+	var gotAPIPath bool
+	for _, c := range adminRec.Result().Cookies() {
+		if c.Name == sessionCookie && c.MaxAge > 0 && c.Path == sessionCookiePath {
+			gotAPIPath = true
+		}
+	}
+	if !gotAPIPath {
+		t.Fatalf("session cookie not scoped to %s: %v", sessionCookiePath, adminRec.Result().Cookies())
+	}
+
+	// 3. Webhook SSRF blocklist covers 0.0.0.0/8, Alibaba metadata, NAT64, 6to4, and loopback.
+	for _, blocked := range []string{"0.0.0.1", "100.100.100.200", "169.254.169.254", "64:ff9b::169.254.169.254", "2002::1", "127.0.0.1", "::1"} {
+		ip := netip.MustParseAddr(blocked)
+		if webhookIP(ip, false) || webhookIP(ip, true) {
+			t.Fatalf("restricted IP %s was allowed by webhookIP", blocked)
+		}
+	}
+	// 4. sanitizeURLError strips secret paths/queries from webhook errors.
+	target, _ := url.Parse("https://hooks.example/secret/path?access_token=topsecret")
+	sanitized := sanitizeURLError(target, &url.Error{Op: "Post", URL: target.String(), Err: errors.New("connection refused")})
+	if strings.Contains(sanitized.Error(), "topsecret") || strings.Contains(sanitized.Error(), "/secret/path") {
+		t.Fatalf("webhook secret leaked in error: %s", sanitized)
+	}
+
+	// 5. Security headers and forbidden webhook header validation.
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	res := root.do(http.MethodGet, "/admin/api/session", nil)
+	expect(t, res, http.StatusOK)
+	for header, want := range map[string]string{
+		"X-Frame-Options":              "DENY",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Content-Security-Policy":      defaultPolicy,
+	} {
+		if got := res.Header().Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+	expect(t, root.do(http.MethodPatch, "/admin/api/webhook", map[string]any{
+		"headers": map[string]string{"Host": "evil.example"},
+	}), http.StatusBadRequest)
+	expect(t, root.do(http.MethodPatch, "/admin/api/webhook", map[string]any{
+		"headers": map[string]string{"X-Test": "bad\r\nInjected: 1"},
+	}), http.StatusBadRequest)
 }

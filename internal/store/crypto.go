@@ -31,7 +31,12 @@ func ParseKey(encoded string) ([]byte, error) {
 
 // ReadKeyFile reads a key file written by LoadOrCreateKeyFile or by the Node service.
 func ReadKeyFile(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4096))
 	if err != nil {
 		return nil, err
 	}
@@ -74,6 +79,17 @@ func LoadOrCreateKeyFile(path string) ([]byte, error) {
 // SealCredential encrypts a credential. The account id and platform are authenticated
 // so a sealed value cannot be moved to another account.
 func SealCredential(key []byte, id, platform, plaintext string) (string, error) {
+	return SealSecret(key, id+":"+platform, plaintext)
+}
+
+// OpenCredential decrypts a value produced by SealCredential (or by the Node service, which uses
+// the same format). Values without the prefix are returned unchanged.
+func OpenCredential(key []byte, id, platform, value string) (string, error) {
+	return OpenSecret(key, id+":"+platform, value)
+}
+
+// SealSecret encrypts plaintext with AES-256-GCM bound to aad.
+func SealSecret(key []byte, aad, plaintext string) (string, error) {
 	aead, err := newAEAD(key)
 	if err != nil {
 		return "", err
@@ -82,15 +98,15 @@ func SealCredential(key []byte, id, platform, plaintext string) (string, error) 
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := aead.Seal(nil, nonce, []byte(plaintext), []byte(id+":"+platform))
+	sealed := aead.Seal(nil, nonce, []byte(plaintext), []byte(aad))
 	body, tag := sealed[:len(sealed)-aead.Overhead()], sealed[len(sealed)-aead.Overhead():]
 	encode := base64.StdEncoding.EncodeToString
 	return sealedPrefix + encode(nonce) + ":" + encode(tag) + ":" + encode(body), nil
 }
 
-// OpenCredential decrypts a value produced by SealCredential (or by the Node service, which uses
-// the same format). Values without the prefix are returned unchanged.
-func OpenCredential(key []byte, id, platform, value string) (string, error) {
+// OpenSecret decrypts a value produced by SealSecret. Plaintext values without
+// the sealed prefix are returned unchanged for backward compatibility.
+func OpenSecret(key []byte, aad, value string) (string, error) {
 	rest, sealed := strings.CutPrefix(value, sealedPrefix)
 	if !sealed {
 		return value, nil
@@ -114,7 +130,7 @@ func OpenCredential(key []byte, id, platform, value string) (string, error) {
 	if len(nonce) != aead.NonceSize() || len(tag) != aead.Overhead() {
 		return "", errors.New("malformed sealed credential")
 	}
-	plaintext, err := aead.Open(nil, nonce, append(body, tag...), []byte(id+":"+platform))
+	plaintext, err := aead.Open(nil, nonce, append(body, tag...), []byte(aad))
 	if err != nil {
 		return "", errors.New("cannot decrypt credential with the configured key")
 	}

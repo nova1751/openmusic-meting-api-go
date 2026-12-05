@@ -59,21 +59,22 @@ func (p *AccountPool) SetVersionedLoader(version func() uint64, loader func() ([
 }
 
 func (p *AccountPool) loadAccounts() ([]Account, uint64, error) {
-	if p.versionFn != nil {
-		version := p.versionFn()
-		p.mu.RLock()
+	p.mu.RLock()
+	versionFn, loader := p.versionFn, p.loader
+	if versionFn == nil && loader == nil {
+		accounts, generation := p.accounts, p.generation
+		p.mu.RUnlock()
+		return accounts, generation, nil
+	}
+	if versionFn != nil {
+		version := versionFn()
 		if p.hasLoaded && p.loadedVersion == version {
 			accounts, generation := p.accounts, p.generation
 			p.mu.RUnlock()
 			return accounts, generation, nil
 		}
-		p.mu.RUnlock()
-	} else if p.loader == nil {
-		p.mu.RLock()
-		accounts, generation := p.accounts, p.generation
-		p.mu.RUnlock()
-		return accounts, generation, nil
 	}
+	p.mu.RUnlock()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -114,10 +115,19 @@ func (p *AccountPool) Lookup(ctx context.Context, req Request, provider Provider
 	case "fm":
 		return p.fm(ctx, req, provider, accounts, generation)
 	}
-	if len(accounts) > 0 {
-		req.Cookie = accounts[0].Cookie
+	if len(accounts) == 0 {
+		return provider.Lookup(ctx, req)
 	}
-	return provider.Lookup(ctx, req)
+	var lastErr error
+	for _, account := range accounts[:min(3, len(accounts))] {
+		req.Cookie = account.Cookie
+		result, err := provider.Lookup(ctx, req)
+		if err == nil || !errors.Is(err, ErrAccountInvalid) || ctx.Err() != nil {
+			return result, err
+		}
+		lastErr = err
+	}
+	return Result{}, lastErr
 }
 
 func (p *AccountPool) play(ctx context.Context, req Request, provider Provider, accounts []Account) (Result, error) {
@@ -201,6 +211,11 @@ func (p *AccountPool) play(ctx context.Context, req Request, provider Provider, 
 func (p *AccountPool) fm(ctx context.Context, req Request, provider Provider, accounts []Account, generation uint64) (Result, error) {
 	now := time.Now()
 	p.mu.Lock()
+	for idx, until := range p.cooldown {
+		if !until.After(now) {
+			delete(p.cooldown, idx)
+		}
+	}
 	var ordered []int
 	for index, account := range accounts {
 		if p.cooldown[index].After(now) {

@@ -90,6 +90,16 @@ func Load() (Config, error) {
 		}
 		cfg.Addr = net.JoinHostPort("127.0.0.1", port)
 	}
+	if cfg.QishuiSigner != "" {
+		if err := validateServiceURL("QISHUI_SIGNER_URL", cfg.QishuiSigner); err != nil {
+			return cfg, err
+		}
+	}
+	if cfg.LoudnessURL != "" {
+		if err := validateServiceURL("LOUDNESS_SERVICE_URL", cfg.LoudnessURL); err != nil {
+			return cfg, err
+		}
+	}
 	var err error
 	if cfg.PublicBase, err = parseURL("PUBLIC_BASE_URL"); err != nil {
 		return cfg, err
@@ -221,6 +231,14 @@ func accounts(path, name string) ([]music.Account, error) {
 		result[i].Cookie = cookie
 	}
 	return result, nil
+}
+
+func validateServiceURL(name, raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return fmt.Errorf("invalid %s: must be an HTTP or HTTPS URL without credentials or fragment", name)
+	}
+	return nil
 }
 
 func validHeaderName(name string) bool {

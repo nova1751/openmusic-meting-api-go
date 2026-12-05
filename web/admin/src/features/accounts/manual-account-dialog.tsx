@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { CheckCircle2Icon, ExternalLinkIcon, ShieldCheckIcon } from 'lucide-react'
+import { CheckCircle2Icon, CircleAlertIcon, ExternalLinkIcon, ShieldCheckIcon } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
@@ -22,7 +22,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api } from '@/lib/api'
+import { api, LONG_TIMEOUT_MS } from '@/lib/api'
 import type { Account, CreateAccountRequest, Platform, ValidateAccountRequest, ValidateAccountResponse } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { MEMBERSHIP_LABELS, PLATFORM_VALUES } from '@/lib/types'
@@ -55,12 +55,19 @@ export function ManualAccountDialog({ open, initialPlatform, onOpenChange }: Man
   const skipValidation = useWatch({ control: form.control, name: 'skipValidation' })
 
   const validate = useApiMutation({
-    mutationFn: (body: ValidateAccountRequest) => api.post<ValidateAccountResponse>('/accounts/validate', body),
-    onSuccess: result => setPreview(result),
+    mutationFn: (body: ValidateAccountRequest) =>
+      api.post<ValidateAccountResponse>('/accounts/validate', body, { timeoutMs: LONG_TIMEOUT_MS }),
+    onSuccess: (result, variables) => {
+      // Ignore stale responses if the operator already edited the cookie or switched platform.
+      const current = form.getValues()
+      if (variables.platform === current.platform && variables.cookie === current.cookie.trim()) {
+        setPreview(result)
+      }
+    },
   })
 
   const save = useApiMutation({
-    mutationFn: (body: CreateAccountRequest) => api.post<Account>('/accounts', body),
+    mutationFn: (body: CreateAccountRequest) => api.post<Account>('/accounts', body, { timeoutMs: LONG_TIMEOUT_MS }),
     invalidate: [keys.accounts],
     success: '音源账号已保存',
     onSuccess: () => handleOpenChange(false),
@@ -80,7 +87,7 @@ export function ManualAccountDialog({ open, initialPlatform, onOpenChange }: Man
     const ok = await form.trigger(['platform', 'cookie'])
     if (!ok) return
     const values = form.getValues()
-    validate.mutate({ platform: values.platform, cookie: values.cookie })
+    validate.mutate({ platform: values.platform, cookie: values.cookie.trim() })
   }
 
   function handleOpenChange(next: boolean) {
@@ -143,8 +150,8 @@ export function ManualAccountDialog({ open, initialPlatform, onOpenChange }: Man
             </GuideCollapsible>
             {preview && (
               <Alert variant={preview.valid ? 'default' : 'destructive'}>
-                <CheckCircle2Icon />
-                <AlertTitle>
+                {preview.valid ? <CheckCircle2Icon /> : <CircleAlertIcon />}
+                <AlertTitle className="line-clamp-none">
                   {preview.valid && preview.profile
                     ? `Cookie 有效：${preview.profile.nickname || '未命名账号'}（${MEMBERSHIP_LABELS[preview.profile.membership]}）`
                     : '平台未能验证这个 Cookie'}

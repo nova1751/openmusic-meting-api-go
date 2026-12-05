@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 type protocol string
@@ -120,13 +121,15 @@ func (c *Client) request(ctx context.Context, ep endpoint, cookie string, fields
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized {
+		providerhttp.DrainAndClose(resp.Body)
 		return music.ErrAccountInvalid
 	}
 	if resp.StatusCode != http.StatusOK {
+		providerhttp.DrainAndClose(resp.Body)
 		return &upstreamError{code: resp.StatusCode}
 	}
+	defer resp.Body.Close()
 	max := ep.maxBytes
 	if max == 0 {
 		max = maxResponse

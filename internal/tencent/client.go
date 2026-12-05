@@ -155,10 +155,11 @@ func (c *Client) request(ctx context.Context, method, address, cookie string, pa
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		providerhttp.DrainAndClose(res.Body)
 		return fmt.Errorf("tencent upstream returned HTTP %d", res.StatusCode)
 	}
+	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil {
 		return err
@@ -318,6 +319,9 @@ func (c *Client) lyrics(ctx context.Context, req music.Request) (music.Result, e
 	}
 	if text := providerhttp.AMLL(ctx, c.http, "qqMusicId", ids...); text != "" {
 		lyrics.WordLyric, lyrics.WordFormat, lyrics.Source = text, "ttml", "amll"
+	}
+	if requestErr != nil && lyrics.Lyric == "" && lyrics.WordLyric == "" {
+		return music.Result{}, requestErr
 	}
 	return music.Result{Lyrics: lyrics}, nil
 }

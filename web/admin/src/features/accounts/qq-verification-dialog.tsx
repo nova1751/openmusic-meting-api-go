@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { ExternalLinkIcon, KeyRoundIcon, QrCodeIcon, RotateCwIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/ui/spinner'
 import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api, segment } from '@/lib/api'
+import { api, ApiError, LONG_TIMEOUT_MS, segment } from '@/lib/api'
 import type { RetryPlayResponse, TencentChallenge } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 
@@ -43,14 +44,23 @@ export function QQVerificationDialog({
   onRescanQQ,
   onEditCookie,
 }: QQVerificationDialogProps) {
+  const queryClient = useQueryClient()
   const verifyUrl = safeChallengeUrl(challenge.url)
   const retry = useApiMutation({
-    mutationFn: () => api.post<RetryPlayResponse>(`/accounts/${segment(challenge.accountId)}/challenge/retry`),
+    mutationFn: () =>
+      api.post<RetryPlayResponse>(`/accounts/${segment(challenge.accountId)}/challenge/retry`, undefined, {
+        timeoutMs: LONG_TIMEOUT_MS,
+      }),
     invalidate: [keys.challenges],
     success: result => (result.passed ? 'QQ 音乐播放链接已恢复' : undefined),
     onSuccess: result => {
       if (result.passed) onResolved()
       else toast.error('播放仍需验证，建议重新扫码登录或更新 Cookie 后重试')
+    },
+    onError: error => {
+      if (error instanceof ApiError && error.status === 400) {
+        void queryClient.invalidateQueries({ queryKey: keys.challenges })
+      }
     },
   })
 
