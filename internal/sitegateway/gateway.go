@@ -17,12 +17,23 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
+)
+
+const (
+	defaultCollectionFreshTTL = 15 * time.Minute
+	defaultCollectionStaleTTL = 24 * time.Hour
+	defaultAssetFreshTTL      = time.Hour
+	defaultAssetStaleTTL      = 24 * time.Hour
+	defaultMaxAssets          = 512
+	maxCachedAssetBytes       = 256 << 10
+	minAssetGzipBytes         = 512
 )
 
 type Collection struct {
@@ -38,17 +49,36 @@ type Config struct {
 }
 
 type collectionData struct {
-	items     []map[string]any
-	rawJSON   []byte
-	gzipJSON  []byte
-	etag      string
-	permitted map[string]bool
-	expires   time.Time
+	items      []map[string]any
+	rawJSON    []byte
+	gzipJSON   []byte
+	etag       string
+	permitted  map[string]bool
+	freshUntil time.Time
+	staleUntil time.Time
 }
 
 type flight struct {
 	done chan struct{}
 	data collectionData
+	err  error
+}
+
+type assetData struct {
+	status      int
+	contentType string
+	location    string
+	rawBody     []byte
+	gzipBody    []byte
+	etag        string
+	cacheable   bool
+	freshUntil  time.Time
+	staleUntil  time.Time
+}
+
+type assetFlight struct {
+	done chan struct{}
+	data assetData
 	err  error
 }
 
@@ -59,9 +89,25 @@ type Gateway struct {
 	base        *url.URL
 	origins     map[string]bool
 	collections []Collection
-	mu          sync.RWMutex
-	cache       map[string]collectionData
-	flights     map[string]*flight
+
+	now                func() time.Time
+	collectionFreshTTL time.Duration
+	collectionStaleTTL time.Duration
+	assetFreshTTL      time.Duration
+	assetStaleTTL      time.Duration
+	maxAssets          int
+
+	mu      sync.RWMutex
+	cache   map[string]collectionData
+	flights map[string]*flight
+
+	assetMu      sync.RWMutex
+	assets       map[string]assetData
+	assetFlights map[string]*assetFlight
+
+	bgMu  sync.Mutex
+	bgCtx context.Context
+	bgWG  sync.WaitGroup
 }
 
 func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, error) {
@@ -74,9 +120,25 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 		len(cfg.Origins) == 0 || len(cfg.Collections) == 0 || len(cfg.Collections) > 32 {
 		return nil, errors.New("incomplete site gateway configuration")
 	}
-	g := &Gateway{upstream: upstream, token: token, secret: sha256.Sum256([]byte(secret)), base: base,
-		origins: make(map[string]bool), collections: cfg.Collections, cache: make(map[string]collectionData),
-		flights: make(map[string]*flight)}
+	g := &Gateway{
+		upstream:           upstream,
+		token:              token,
+		secret:             sha256.Sum256([]byte(secret)),
+		base:               base,
+		origins:            make(map[string]bool),
+		collections:        cfg.Collections,
+		now:                time.Now,
+		collectionFreshTTL: defaultCollectionFreshTTL,
+		collectionStaleTTL: defaultCollectionStaleTTL,
+		assetFreshTTL:      defaultAssetFreshTTL,
+		assetStaleTTL:      defaultAssetStaleTTL,
+		maxAssets:          defaultMaxAssets,
+		cache:              make(map[string]collectionData),
+		flights:            make(map[string]*flight),
+		assets:             make(map[string]assetData),
+		assetFlights:       make(map[string]*assetFlight),
+		bgCtx:              context.Background(),
+	}
 	for _, origin := range cfg.Origins {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
@@ -98,7 +160,39 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 	return g, nil
 }
 
+// Warm preloads all configured collections on startup and waits for any
+// background stale-while-revalidate refreshes to finish before returning on ctx cancellation.
+func (g *Gateway) Warm(ctx context.Context) {
+	g.bgMu.Lock()
+	g.bgCtx = ctx
+	g.bgMu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, collection := range g.collections {
+		wg.Go(func() {
+			warmCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			_, _ = g.load(warmCtx, collection)
+		})
+	}
+	wg.Wait()
+	<-ctx.Done()
+	g.bgWG.Wait()
+}
+
+func (g *Gateway) backgroundCtx() context.Context {
+	g.bgMu.Lock()
+	ctx := g.bgCtx
+	g.bgMu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
 func collectionKey(c Collection) string { return c.Server + ":" + c.Type + ":" + c.ID }
+
+func assetKey(server, kind, id string) string { return server + ":" + kind + ":" + id }
 
 type recorder struct {
 	header http.Header
@@ -130,7 +224,7 @@ func (g *Gateway) internal(ctx context.Context, target string) (*recorder, error
 		return nil, err
 	}
 	claims, err := json.Marshal(map[string]any{"v": 1, "sub": "openmusic:system", "purpose": "system",
-		"ts": time.Now().Unix(), "nonce": base64.RawURLEncoding.EncodeToString(nonce[:])})
+		"ts": g.now().Unix(), "nonce": base64.RawURLEncoding.EncodeToString(nonce[:])})
 	if err != nil {
 		return nil, err
 	}
@@ -165,18 +259,33 @@ func (g *Gateway) apiURL(server, kind, id string) string {
 
 func (g *Gateway) load(ctx context.Context, c Collection) (collectionData, error) {
 	key := collectionKey(c)
-	now := time.Now()
+	now := g.now()
 	g.mu.RLock()
-	if cached, ok := g.cache[key]; ok && cached.expires.After(now) {
-		g.mu.RUnlock()
-		return cached, nil
+	if cached, ok := g.cache[key]; ok {
+		if now.Before(cached.freshUntil) {
+			g.mu.RUnlock()
+			return cached, nil
+		}
+		if now.Before(cached.staleUntil) {
+			g.mu.RUnlock()
+			g.refreshCollectionAsync(key, c)
+			return cached, nil
+		}
 	}
 	g.mu.RUnlock()
 
 	g.mu.Lock()
-	if cached, ok := g.cache[key]; ok && cached.expires.After(time.Now()) {
-		g.mu.Unlock()
-		return cached, nil
+	now = g.now()
+	if cached, ok := g.cache[key]; ok {
+		if now.Before(cached.freshUntil) {
+			g.mu.Unlock()
+			return cached, nil
+		}
+		if now.Before(cached.staleUntil) {
+			g.mu.Unlock()
+			g.refreshCollectionAsync(key, c)
+			return cached, nil
+		}
 	}
 	if pending := g.flights[key]; pending != nil {
 		g.mu.Unlock()
@@ -190,15 +299,48 @@ func (g *Gateway) load(ctx context.Context, c Collection) (collectionData, error
 	pending := &flight{done: make(chan struct{})}
 	g.flights[key] = pending
 	g.mu.Unlock()
-	pending.data, pending.err = g.loadCollection(ctx, c)
+
+	data, err := g.loadCollection(ctx, c)
 	g.mu.Lock()
-	if pending.err == nil {
-		g.cache[key] = pending.data
+	pending.data, pending.err = data, err
+	if err == nil {
+		g.cache[key] = data
 	}
 	delete(g.flights, key)
 	close(pending.done)
 	g.mu.Unlock()
-	return pending.data, pending.err
+	return data, err
+}
+
+func (g *Gateway) refreshCollectionAsync(key string, c Collection) {
+	g.mu.Lock()
+	if cached, ok := g.cache[key]; ok && g.now().Before(cached.freshUntil) {
+		g.mu.Unlock()
+		return
+	}
+	if g.flights[key] != nil {
+		g.mu.Unlock()
+		return
+	}
+	pending := &flight{done: make(chan struct{})}
+	g.flights[key] = pending
+	g.mu.Unlock()
+
+	g.bgWG.Add(1)
+	go func() {
+		defer g.bgWG.Done()
+		refreshCtx, cancel := context.WithTimeout(g.backgroundCtx(), 20*time.Second)
+		defer cancel()
+		data, err := g.loadCollection(refreshCtx, c)
+		g.mu.Lock()
+		pending.data, pending.err = data, err
+		if err == nil {
+			g.cache[key] = data
+		}
+		delete(g.flights, key)
+		close(pending.done)
+		g.mu.Unlock()
+	}()
 }
 
 func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionData, error) {
@@ -261,30 +403,200 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 		return collectionData{}, err
 	}
 	rawJSON := rawBuf.Bytes()
-	sum := sha256.Sum256(rawJSON)
-	etag := `"` + hex.EncodeToString(sum[:12]) + `"`
+	etag := makeETag(rawJSON)
 	var gzipJSON []byte
 	if len(rawJSON) >= 1024 {
 		if gz, err := providerhttp.GzipBytes(rawJSON, gzip.BestCompression); err == nil && len(gz) < len(rawJSON) {
 			gzipJSON = gz
 		}
 	}
-	result := collectionData{
-		items:     filtered,
-		rawJSON:   rawJSON,
-		gzipJSON:  gzipJSON,
-		etag:      etag,
-		permitted: allowed,
-		expires:   time.Now().Add(15 * time.Minute),
+	now := g.now()
+	return collectionData{
+		items:      filtered,
+		rawJSON:    rawJSON,
+		gzipJSON:   gzipJSON,
+		etag:       etag,
+		permitted:  allowed,
+		freshUntil: now.Add(g.collectionFreshTTL),
+		staleUntil: now.Add(g.collectionStaleTTL),
+	}, nil
+}
+
+func (g *Gateway) loadAsset(ctx context.Context, server, kind, id string) (assetData, error) {
+	key := assetKey(server, kind, id)
+	now := g.now()
+	g.assetMu.RLock()
+	if cached, ok := g.assets[key]; ok {
+		if now.Before(cached.freshUntil) {
+			g.assetMu.RUnlock()
+			return cached, nil
+		}
+		if now.Before(cached.staleUntil) {
+			g.assetMu.RUnlock()
+			g.refreshAssetAsync(key, server, kind, id)
+			return cached, nil
+		}
 	}
-	return result, nil
+	g.assetMu.RUnlock()
+
+	g.assetMu.Lock()
+	now = g.now()
+	if cached, ok := g.assets[key]; ok {
+		if now.Before(cached.freshUntil) {
+			g.assetMu.Unlock()
+			return cached, nil
+		}
+		if now.Before(cached.staleUntil) {
+			g.assetMu.Unlock()
+			g.refreshAssetAsync(key, server, kind, id)
+			return cached, nil
+		}
+	}
+	if pending := g.assetFlights[key]; pending != nil {
+		g.assetMu.Unlock()
+		select {
+		case <-pending.done:
+			return pending.data, pending.err
+		case <-ctx.Done():
+			return assetData{}, ctx.Err()
+		}
+	}
+	pending := &assetFlight{done: make(chan struct{})}
+	g.assetFlights[key] = pending
+	g.assetMu.Unlock()
+
+	data, err := g.fetchAsset(ctx, server, kind, id)
+	g.assetMu.Lock()
+	pending.data, pending.err = data, err
+	if err == nil && data.cacheable {
+		g.putAssetLocked(key, data)
+	}
+	delete(g.assetFlights, key)
+	close(pending.done)
+	g.assetMu.Unlock()
+	return data, err
+}
+
+func (g *Gateway) refreshAssetAsync(key, server, kind, id string) {
+	g.assetMu.Lock()
+	if cached, ok := g.assets[key]; ok && g.now().Before(cached.freshUntil) {
+		g.assetMu.Unlock()
+		return
+	}
+	if g.assetFlights[key] != nil {
+		g.assetMu.Unlock()
+		return
+	}
+	pending := &assetFlight{done: make(chan struct{})}
+	g.assetFlights[key] = pending
+	g.assetMu.Unlock()
+
+	g.bgWG.Add(1)
+	go func() {
+		defer g.bgWG.Done()
+		refreshCtx, cancel := context.WithTimeout(g.backgroundCtx(), 15*time.Second)
+		defer cancel()
+		data, err := g.fetchAsset(refreshCtx, server, kind, id)
+		g.assetMu.Lock()
+		pending.data, pending.err = data, err
+		if err == nil && data.cacheable {
+			g.putAssetLocked(key, data)
+		}
+		delete(g.assetFlights, key)
+		close(pending.done)
+		g.assetMu.Unlock()
+	}()
+}
+
+// putAssetLocked stores an entry while bounding memory to g.maxAssets entries.
+func (g *Gateway) putAssetLocked(key string, data assetData) {
+	if _, exists := g.assets[key]; !exists && len(g.assets) >= g.maxAssets {
+		now := g.now()
+		for k, v := range g.assets {
+			if !now.Before(v.staleUntil) {
+				delete(g.assets, k)
+			}
+		}
+		if len(g.assets) >= g.maxAssets {
+			for k, v := range g.assets {
+				if !now.Before(v.freshUntil) {
+					delete(g.assets, k)
+				}
+			}
+		}
+		if len(g.assets) >= g.maxAssets {
+			type keyAge struct {
+				key   string
+				fresh time.Time
+			}
+			ordered := make([]keyAge, 0, len(g.assets))
+			for k, v := range g.assets {
+				ordered = append(ordered, keyAge{key: k, fresh: v.freshUntil})
+			}
+			sort.Slice(ordered, func(i, j int) bool { return ordered[i].fresh.Before(ordered[j].fresh) })
+			evict := max(len(ordered)/2, 1)
+			for i := range evict {
+				delete(g.assets, ordered[i].key)
+			}
+		}
+	}
+	g.assets[key] = data
+}
+
+func (g *Gateway) fetchAsset(ctx context.Context, server, kind, id string) (assetData, error) {
+	query := url.Values{"server": {server}, "type": {kind}, "id": {id}}
+	response, err := g.internal(ctx, "/api?"+query.Encode())
+	if err != nil {
+		return assetData{}, err
+	}
+	location := ""
+	if rawLoc := response.header.Get("Location"); rawLoc != "" {
+		u, err := url.Parse(rawLoc)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return assetData{}, errors.New("invalid media address")
+		}
+		location = u.String()
+	}
+	rawBody := bytes.Clone(response.body.Bytes())
+	data := assetData{
+		status:      response.status,
+		contentType: response.header.Get("Content-Type"),
+		location:    location,
+		rawBody:     rawBody,
+	}
+	now := g.now()
+	switch kind {
+	case "lrc":
+		if response.status == http.StatusOK && len(rawBody) <= maxCachedAssetBytes {
+			data.cacheable = true
+			data.etag = makeETag(rawBody)
+			if len(rawBody) >= minAssetGzipBytes {
+				if gz, err := providerhttp.GzipBytes(rawBody, gzip.BestCompression); err == nil && len(gz) < len(rawBody) {
+					data.gzipBody = gz
+				}
+			}
+			data.freshUntil = now.Add(g.assetFreshTTL)
+			data.staleUntil = now.Add(g.assetStaleTTL)
+		}
+	case "pic":
+		if (response.status == http.StatusFound || response.status == http.StatusMovedPermanently) && location != "" {
+			data.cacheable = true
+			data.etag = makeETag([]byte("pic:" + location))
+			data.freshUntil = now.Add(g.assetFreshTTL)
+			data.staleUntil = now.Add(g.assetStaleTTL)
+		}
+	}
+	return data, nil
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store, private")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Path == "/health" && r.Method == http.MethodGet {
-		_, _ = w.Write([]byte("ok"))
+	if r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte("ok"))
+		}
 		return
 	}
 	secret := sha256.Sum256([]byte(r.Header.Get("X-Music-Origin-Key")))
@@ -302,11 +614,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", "Origin")
 	}
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -352,12 +664,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Encoding", "gzip")
 					w.Header().Set("Content-Length", strconv.Itoa(len(data.gzipJSON)))
 					w.WriteHeader(http.StatusOK)
-					_, _ = w.Write(data.gzipJSON)
+					if r.Method != http.MethodHead {
+						_, _ = w.Write(data.gzipJSON)
+					}
 					return
 				}
 				w.Header().Set("Content-Length", strconv.Itoa(len(data.rawJSON)))
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(data.rawJSON)
+				if r.Method != http.MethodHead {
+					_, _ = w.Write(data.rawJSON)
+				}
 				return
 			}
 		}
@@ -391,10 +707,54 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	query := url.Values{"server": {server}, "type": {kind}, "id": {id}}
-	if kind == "url" {
-		query.Set("redirect", "1")
+	if kind == "lrc" || kind == "pic" {
+		asset, err := g.loadAsset(ctx, server, kind, id)
+		if err != nil {
+			if err.Error() == "invalid media address" {
+				http.Error(w, "Invalid media address", http.StatusBadGateway)
+			} else {
+				http.Error(w, "Music provider unavailable", http.StatusBadGateway)
+			}
+			return
+		}
+		if asset.cacheable {
+			w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(g.assetFreshTTL.Seconds())))
+			if len(asset.gzipBody) > 0 {
+				w.Header().Add("Vary", "Accept-Encoding")
+			}
+			if asset.etag != "" {
+				w.Header().Set("ETag", asset.etag)
+				if matchesETag(r.Header.Get("If-None-Match"), asset.etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+		}
+		if asset.location != "" {
+			w.Header().Set("Location", asset.location)
+		}
+		if asset.contentType != "" {
+			w.Header().Set("Content-Type", asset.contentType)
+		}
+		if len(asset.gzipBody) > 0 && providerhttp.AcceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(asset.gzipBody)))
+			w.WriteHeader(asset.status)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(asset.gzipBody)
+			}
+			return
+		}
+		if len(asset.rawBody) > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(asset.rawBody)))
+		}
+		w.WriteHeader(asset.status)
+		if r.Method != http.MethodHead && len(asset.rawBody) > 0 {
+			_, _ = w.Write(asset.rawBody)
+		}
+		return
 	}
+	query := url.Values{"server": {server}, "type": {kind}, "id": {id}, "redirect": {"1"}}
 	response, err := g.internal(ctx, "/api?"+query.Encode())
 	if err != nil {
 		http.Error(w, "Music provider unavailable", http.StatusBadGateway)
@@ -412,7 +772,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 	}
 	w.WriteHeader(response.status)
-	_, _ = fmt.Fprint(w, response.body.String())
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(response.body.Bytes())
+	}
+}
+
+func makeETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:12]) + `"`
 }
 
 func matchesETag(header, etag string) bool {

@@ -3,21 +3,38 @@ package sitegateway
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
+const (
+	testGWToken  = "site-gateway-upstream-token-32-chars!"
+	testGWSecret = "site-gateway-origin-secret-32-chars!!"
+)
+
+func newTestRequest(method, target string, acceptGzip bool, ifNoneMatch string) *http.Request {
+	req := httptest.NewRequest(method, target, nil)
+	req.Header.Set("X-Music-Origin-Key", testGWSecret)
+	req.Header.Set("Origin", "https://blog.example")
+	if acceptGzip {
+		req.Header.Set("Accept-Encoding", "gzip")
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
+	return req
+}
+
 func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
-	const (
-		token  = "site-gateway-upstream-token-32-chars!"
-		secret = "site-gateway-origin-secret-32-chars!!"
-	)
 	var upstreamCalls atomic.Int32
 	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamCalls.Add(1)
@@ -28,14 +45,14 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 				"title":  "Track Number " + id + " With Longer Title For Gzip",
 				"author": "Artist " + id,
 				"url":    "https://music.example/api?server=netease&type=url&id=" + id,
-				"pic":    "https://p.example/cover/" + id + ".jpg",
+				"pic":    "https://music.example/api?server=netease&type=pic&id=" + id,
 				"lrc":    "https://music.example/api?server=netease&type=lrc&id=" + id,
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(tracks)
 	})
-	gw, err := New(upstream, token, secret, Config{
+	gw, err := New(upstream, testGWToken, testGWSecret, Config{
 		PublicBase:  "https://music.example",
 		Origins:     []string{"https://blog.example"},
 		Collections: []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
@@ -44,23 +61,14 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	doReq := func(acceptGzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", nil)
-		req.Header.Set("X-Music-Origin-Key", secret)
-		req.Header.Set("Origin", "https://blog.example")
-		if acceptGzip {
-			req.Header.Set("Accept-Encoding", "gzip")
-		}
-		if ifNoneMatch != "" {
-			req.Header.Set("If-None-Match", ifNoneMatch)
-		}
+	doReq := func(method string, acceptGzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		gw.ServeHTTP(w, req)
+		gw.ServeHTTP(w, newTestRequest(method, "/api?server=netease&type=playlist&id=42", acceptGzip, ifNoneMatch))
 		return w
 	}
 
 	// First request builds cache and returns pre-compressed gzip + ETag.
-	first := doReq(true, "")
+	first := doReq(http.MethodGet, true, "")
 	if first.Code != http.StatusOK || first.Header().Get("Content-Encoding") != "gzip" {
 		t.Fatalf("first: code=%d headers=%v", first.Code, first.Header())
 	}
@@ -82,20 +90,26 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 		t.Fatalf("decoded=%d err=%v", len(decoded), err)
 	}
 
+	// HEAD returns headers + ETag without writing a body.
+	head := doReq(http.MethodHead, true, "")
+	if head.Code != http.StatusOK || head.Body.Len() != 0 || head.Header().Get("ETag") != etag {
+		t.Fatalf("HEAD check: code=%d len=%d headers=%v", head.Code, head.Body.Len(), head.Header())
+	}
+
 	// Conditional request with matching ETag returns 304 without body.
-	notMod := doReq(true, etag)
+	notMod := doReq(http.MethodGet, true, etag)
 	if notMod.Code != http.StatusNotModified || notMod.Body.Len() != 0 || notMod.Header().Get("ETag") != etag {
 		t.Fatalf("304 check: code=%d len=%d headers=%v", notMod.Code, notMod.Body.Len(), notMod.Header())
 	}
 
 	// Weak ETag also matches.
-	weakNotMod := doReq(false, "W/"+etag)
+	weakNotMod := doReq(http.MethodGet, false, "W/"+etag)
 	if weakNotMod.Code != http.StatusNotModified {
 		t.Fatalf("weak ETag check: code=%d", weakNotMod.Code)
 	}
 
 	// Plain (non-gzip) clients receive raw JSON without Content-Encoding.
-	plain := doReq(false, "")
+	plain := doReq(http.MethodGet, false, "")
 	if plain.Code != http.StatusOK || plain.Header().Get("Content-Encoding") != "" || !bytes.Equal(plain.Body.Bytes(), raw) {
 		t.Fatalf("plain check: code=%d headers=%v", plain.Code, plain.Header())
 	}
@@ -104,7 +118,7 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 16 {
 		wg.Go(func() {
-			res := doReq(true, "")
+			res := doReq(http.MethodGet, true, "")
 			if res.Code != http.StatusOK || res.Header().Get("Content-Encoding") != "gzip" {
 				t.Errorf("concurrent read failed: %d", res.Code)
 			}
@@ -113,5 +127,248 @@ func TestCollectionPreGzipAndETagNotModified(t *testing.T) {
 	wg.Wait()
 	if upstreamCalls.Load() != 1 {
 		t.Fatalf("expected 1 upstream call, got %d", upstreamCalls.Load())
+	}
+}
+
+func TestCollectionWarmAndStaleWhileRevalidate(t *testing.T) {
+	var (
+		version       atomic.Int32
+		failNext      atomic.Bool
+		releaseSecond = make(chan struct{})
+		secondStarted = make(chan struct{})
+	)
+	version.Store(1)
+
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failNext.Load() {
+			http.Error(w, "upstream outage", http.StatusBadGateway)
+			return
+		}
+		v := version.Load()
+		if v == 2 {
+			select {
+			case <-secondStarted:
+			default:
+				close(secondStarted)
+			}
+			<-releaseSecond
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode([]map[string]any{{
+			"title": "Playlist Version " + strconv.Itoa(int(v)),
+			"url":   "https://music.example/api?server=netease&type=url&id=1",
+			"pic":   "https://music.example/api?server=netease&type=pic&id=1",
+			"lrc":   "https://music.example/api?server=netease&type=lrc&id=1",
+		}})
+	})
+
+	gw, err := New(upstream, testGWToken, testGWSecret, Config{
+		PublicBase:  "https://music.example",
+		Origins:     []string{"https://blog.example"},
+		Collections: []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var clockMu sync.Mutex
+	currentTime := time.Unix(1_800_000_000, 0)
+	gw.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return currentTime
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		currentTime = currentTime.Add(d)
+		clockMu.Unlock()
+	}
+
+	warmCtx, cancelWarm := context.WithCancel(context.Background())
+	warmDone := make(chan struct{})
+	go func() {
+		gw.Warm(warmCtx)
+		close(warmDone)
+	}()
+
+	// Wait until Warm has preloaded v1 into the cache.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		gw.mu.RLock()
+		_, loaded := gw.cache["netease:playlist:42"]
+		gw.mu.RUnlock()
+		if loaded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Warm did not preload collection")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Advance past freshTTL (still inside staleTTL) and trigger SWR.
+	version.Store(2)
+	advance(defaultCollectionFreshTTL + time.Minute)
+
+	// Request returns stale v1 immediately without waiting on releaseSecond!
+	w1 := httptest.NewRecorder()
+	gw.ServeHTTP(w1, newTestRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", false, ""))
+	if w1.Code != http.StatusOK || !strings.Contains(w1.Body.String(), "Playlist Version 1") {
+		t.Fatalf("expected immediate stale v1, got code=%d body=%s", w1.Code, w1.Body.String())
+	}
+	etag1 := w1.Header().Get("ETag")
+
+	// Wait for background SWR refresh to start, then release it.
+	select {
+	case <-secondStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background SWR refresh did not start")
+	}
+	close(releaseSecond)
+
+	// Wait until cache flips to v2.
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		w2 := httptest.NewRecorder()
+		gw.ServeHTTP(w2, newTestRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", false, ""))
+		if strings.Contains(w2.Body.String(), "Playlist Version 2") {
+			if w2.Header().Get("ETag") == etag1 {
+				t.Fatalf("expected new ETag after refresh, got same %s", etag1)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("SWR cache did not update to v2")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// If upstream fails during the next SWR cycle, stale v2 keeps serving cleanly.
+	failNext.Store(true)
+	advance(defaultCollectionFreshTTL + time.Minute)
+	w3 := httptest.NewRecorder()
+	gw.ServeHTTP(w3, newTestRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", false, ""))
+	if w3.Code != http.StatusOK || !strings.Contains(w3.Body.String(), "Playlist Version 2") {
+		t.Fatalf("expected stale fallback during outage, got code=%d body=%s", w3.Code, w3.Body.String())
+	}
+
+	cancelWarm()
+	<-warmDone
+}
+
+func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
+	var lrcCalls, picCalls, urlCalls atomic.Int32
+	longLyrics := strings.Repeat("[00:10.00]Lyrics line repeated so gzip shrinks it cleanly\n", 25)
+
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("type") {
+		case "playlist":
+			tracks := make([]map[string]any, 6)
+			for i := range tracks {
+				id := strconv.Itoa(i + 1)
+				tracks[i] = map[string]any{
+					"title": "Song " + id,
+					"url":   "https://music.example/api?server=netease&type=url&id=" + id,
+					"pic":   "https://music.example/api?server=netease&type=pic&id=" + id,
+					"lrc":   "https://music.example/api?server=netease&type=lrc&id=" + id,
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(tracks)
+		case "lrc":
+			lrcCalls.Add(1)
+			time.Sleep(15 * time.Millisecond)
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.WriteString(w, longLyrics+"#"+q.Get("id"))
+		case "pic":
+			picCalls.Add(1)
+			http.Redirect(w, r, "https://p.example/cover/"+q.Get("id")+".jpg", http.StatusFound)
+		case "url":
+			n := urlCalls.Add(1)
+			http.Redirect(w, r, "https://cdn.example/audio/"+q.Get("id")+"?sig="+strconv.Itoa(int(n)), http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	gw, err := New(upstream, testGWToken, testGWSecret, Config{
+		PublicBase:  "https://music.example",
+		Origins:     []string{"https://blog.example"},
+		Collections: []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw.maxAssets = 3
+
+	// 1. Concurrent lrc calls deduplicate via singleflight, gzip-compress, and emit ETag + public Cache-Control.
+	var wg sync.WaitGroup
+	etags := make([]string, 8)
+	for i := range 8 {
+		wg.Go(func() {
+			w := httptest.NewRecorder()
+			gw.ServeHTTP(w, newTestRequest(http.MethodGet, "/api?server=netease&type=lrc&id=1", true, ""))
+			if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" ||
+				w.Header().Get("Cache-Control") != "public, max-age=3600" {
+				t.Errorf("lrc call %d: code=%d headers=%v", i, w.Code, w.Header())
+			}
+			etags[i] = w.Header().Get("ETag")
+		})
+	}
+	wg.Wait()
+	if lrcCalls.Load() != 1 || etags[0] == "" {
+		t.Fatalf("expected 1 deduplicated lrc upstream call and ETag, got calls=%d etag=%q", lrcCalls.Load(), etags[0])
+	}
+
+	// Conditional lrc request returns 304 without body.
+	lrc304 := httptest.NewRecorder()
+	gw.ServeHTTP(lrc304, newTestRequest(http.MethodGet, "/api?server=netease&type=lrc&id=1", true, etags[0]))
+	if lrc304.Code != http.StatusNotModified || lrc304.Body.Len() != 0 {
+		t.Fatalf("lrc 304: code=%d len=%d", lrc304.Code, lrc304.Body.Len())
+	}
+
+	// 2. Cover redirect (pic) is cached and supports ETag / 304.
+	pic1 := httptest.NewRecorder()
+	gw.ServeHTTP(pic1, newTestRequest(http.MethodGet, "/api?server=netease&type=pic&id=1", false, ""))
+	pic2 := httptest.NewRecorder()
+	gw.ServeHTTP(pic2, newTestRequest(http.MethodGet, "/api?server=netease&type=pic&id=1", false, ""))
+	if pic1.Code != http.StatusFound || pic2.Code != http.StatusFound || picCalls.Load() != 1 {
+		t.Fatalf("pic caching failed: codes=%d,%d calls=%d", pic1.Code, pic2.Code, picCalls.Load())
+	}
+	picETag := pic1.Header().Get("ETag")
+	if picETag == "" || pic1.Header().Get("Cache-Control") != "public, max-age=3600" {
+		t.Fatalf("pic headers: %v", pic1.Header())
+	}
+	pic304 := httptest.NewRecorder()
+	gw.ServeHTTP(pic304, newTestRequest(http.MethodGet, "/api?server=netease&type=pic&id=1", false, picETag))
+	if pic304.Code != http.StatusNotModified {
+		t.Fatalf("pic 304: code=%d", pic304.Code)
+	}
+
+	// 3. Playback URLs are NEVER cached and remain no-store, private.
+	url1 := httptest.NewRecorder()
+	gw.ServeHTTP(url1, newTestRequest(http.MethodGet, "/api?server=netease&type=url&id=1", false, ""))
+	url2 := httptest.NewRecorder()
+	gw.ServeHTTP(url2, newTestRequest(http.MethodGet, "/api?server=netease&type=url&id=1", false, ""))
+	if urlCalls.Load() != 2 || url1.Header().Get("Location") == url2.Header().Get("Location") ||
+		url1.Header().Get("Cache-Control") != "no-store, private" {
+		t.Fatalf("url should not be cached: calls=%d loc1=%q loc2=%q cc=%q",
+			urlCalls.Load(), url1.Header().Get("Location"), url2.Header().Get("Location"), url1.Header().Get("Cache-Control"))
+	}
+
+	// 4. Asset cache respects maxAssets bound across distinct items.
+	for id := 2; id <= 6; id++ {
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, newTestRequest(http.MethodGet, "/api?server=netease&type=lrc&id="+strconv.Itoa(id), false, ""))
+		if w.Code != http.StatusOK {
+			t.Fatalf("lrc %d: %d", id, w.Code)
+		}
+	}
+	gw.assetMu.RLock()
+	size := len(gw.assets)
+	gw.assetMu.RUnlock()
+	if size > gw.maxAssets {
+		t.Fatalf("asset cache exceeded bound: size=%d max=%d", size, gw.maxAssets)
 	}
 }

@@ -151,8 +151,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 125 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
 	}}
+	var gateway *sitegateway.Gateway
 	if cfg.SiteGatewayConfig != "" {
-		gateway, err := sitegateway.New(api, cfg.Token, cfg.SiteGatewaySecret, siteConfig)
+		gateway, err = sitegateway.New(api, cfg.Token, cfg.SiteGatewaySecret, siteConfig)
 		if err != nil {
 			return err
 		}
@@ -188,6 +189,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if db != nil {
 		background.Go(func() { flushTokenUsage(backgroundCtx, db, logger) })
+	}
+	if gateway != nil {
+		background.Go(func() { gateway.Warm(backgroundCtx) })
 	}
 
 	result := make(chan error, len(servers))
