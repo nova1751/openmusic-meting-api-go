@@ -32,7 +32,7 @@ packages=()
 for file in "${files[@]}"; do
     package="./$(dirname -- "$file")"
     found=false
-    for item in "${packages[@]}"; do
+    for item in ${packages[@]+"${packages[@]}"}; do
         if [[ "$item" == "$package" ]]; then
             found=true
             break
