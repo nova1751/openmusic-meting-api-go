@@ -1,5 +1,5 @@
 import { MusicIcon, RotateCwIcon, ShieldAlertIcon, ShieldCheckIcon } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId } from 'react'
 import { StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -13,35 +13,25 @@ import { MEMBERSHIP_LABELS, platformLabel } from '@/lib/types'
 import { cn, formatTime } from '@/lib/utils'
 import { AccountStatusBadges, AccountTitleBadges } from './account-badges'
 import { AccountMenu } from './account-menu'
-import { EditAccountDialog } from './edit-account-dialog'
 import { useAccountActions } from './use-account-actions'
-
-/** The panel-wide action that opens the QQ verification window. */
-export interface OpenQQAction {
-  /** Any account's window is being opened. */
-  pending: boolean
-  /** This account's window is being opened. */
-  opening: boolean
-  open: () => void
-}
 
 interface AccountItemProps {
   account: Account
   layout: 'row' | 'card'
   hasChallenge: boolean
-  openQQ: OpenQQAction
+  onOpenChallenge: () => void
+  onEdit: () => void
 }
 
-export function AccountItem({ account, layout, hasChallenge, openQQ }: AccountItemProps) {
+export function AccountItem({ account, layout, hasChallenge, onOpenChallenge, onEdit }: AccountItemProps) {
   const id = useId()
   const actions = useAccountActions(account)
-  const [editing, setEditing] = useState(false)
   const name = account.nickname || '未命名账号'
 
   const qqButton = hasChallenge && (
-    <Button size="sm" onClick={openQQ.open} disabled={actions.pending || openQQ.pending}>
-      {openQQ.opening ? <Spinner /> : <ShieldAlertIcon />}
-      打开 QQ 验证
+    <Button size="sm" onClick={onOpenChallenge} disabled={actions.pending}>
+      <ShieldAlertIcon />
+      处理 QQ 验证
     </Button>
   )
   const verifyButton = (
@@ -87,10 +77,9 @@ export function AccountItem({ account, layout, hasChallenge, openQQ }: AccountIt
               disabled={actions.pending}
             />
             <Label htmlFor={id} className="font-normal">启用</Label>
-            <AccountMenu account={account} actions={actions} onEdit={() => setEditing(true)} />
+            <AccountMenu account={account} actions={actions} onEdit={onEdit} />
           </div>
         </ItemActions>
-        {editing && <EditAccountDialog account={account} onClose={() => setEditing(false)} />}
       </Item>
     )
   }
@@ -149,11 +138,10 @@ export function AccountItem({ account, layout, hasChallenge, openQQ }: AccountIt
             {qqButton}
             {verifyButton}
             {refreshButton}
-            <AccountMenu account={account} actions={actions} onEdit={() => setEditing(true)} />
+            <AccountMenu account={account} actions={actions} onEdit={onEdit} />
           </div>
         </TableCell>
       </TableRow>
-      {editing && <EditAccountDialog account={account} onClose={() => setEditing(false)} />}
     </>
   )
 }

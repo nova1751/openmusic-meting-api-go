@@ -13,14 +13,12 @@ export interface QRLoginState {
   status?: QRStatus
   failure: string
   image: string
-  /** Set while Qishui asks for its second verification in the sandbox page. */
-  verifyKey: string
 }
 
-const IDLE: QRLoginState = { failure: '', image: '', verifyKey: '' }
+const IDLE: QRLoginState = { failure: '', image: '' }
 
 /**
- * Tells the server to drop an abandoned QR login, which may hold a browser.
+ * Tells the server to drop an abandoned QR login session.
  * Fire and forget: the user is leaving, so failures are logged, not shown.
  */
 function cancelOnServer() {
@@ -57,7 +55,7 @@ export function useQRLogin() {
       try {
         const result = await api.post<QRPollResponse>('/qr/poll')
         if (cancelled) return
-        setState(current => ({ ...current, status: result.status, verifyKey: result.verifyKey ?? '' }))
+        setState(current => ({ ...current, status: result.status }))
         if (KEEP_POLLING.includes(result.status)) {
           timer = window.setTimeout(tick, POLL_INTERVAL)
           return
@@ -110,12 +108,6 @@ export function useQRLogin() {
     }
   }, [])
 
-  /** Continues polling after the Qishui sandbox reports completion. */
-  const resume = useCallback(() => {
-    setState(current => ({ ...current, verifyKey: '' }))
-    setPolling(++generation.current)
-  }, [])
-
   /**
    * Abandons the current login, cancelling it on the server unless it
    * completed. A poll in flight may have just saved the account before the
@@ -133,5 +125,5 @@ export function useQRLogin() {
     }
   }, [queryClient])
 
-  return { ...state, starting, start, resume, reset }
+  return { ...state, starting, start, reset }
 }

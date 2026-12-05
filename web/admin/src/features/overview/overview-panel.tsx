@@ -107,7 +107,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
               <ShieldAlertIcon />
               <AlertTitle>有 {pendingChallenges} 个 QQ 音乐账号等待交互验证</AlertTitle>
               <AlertDescription className="flex w-full flex-wrap items-center justify-between gap-2">
-                <span>请前往音源账号页面打开官方验证窗口完成滑块验证。</span>
+                <span>请前往音源账号页面在本机 Chrome 完成验证或重新扫码登录。</span>
                 <Button size="sm" variant="outline" onClick={() => onNavigate('accounts')}>
                   前往处理
                 </Button>

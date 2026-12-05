@@ -1,33 +1,96 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { TencentChallenge } from '@/lib/api-types'
 import { createTestQueryClient, json, stubFetch, wrapperFor } from '@/test/utils'
 import { QQVerificationDialog } from './qq-verification-dialog'
-import { FRAME_RETRY_DELAY, MAX_FRAME_ERRORS } from './use-challenge-frame'
 
-beforeEach(() => {
-  vi.useFakeTimers()
-})
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 afterEach(() => {
-  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+const baseChallenge: TencentChallenge = {
+  accountId: 'a1',
+  nickname: 'QQ 主号',
+  note: '',
+  songmid: '001abc',
+  url: 'https://c.y.qq.com/base/fcgi-bin/u?verify=1',
+  expiresAt: Date.now() + 60_000,
+}
+
 describe('QQVerificationDialog', () => {
-  it('shows a closed window after repeated frame failures and can reconnect', async () => {
-    stubFetch({ 'GET /admin/api/session': () => json(200, {}) })
-    render(<QQVerificationDialog accountId="a1" onClose={vi.fn()} onResolved={vi.fn()} />,
-      { wrapper: wrapperFor(createTestQueryClient()) })
+  it('links to a safe QQ verification URL and wires recovery actions', async () => {
+    const onClose = vi.fn()
+    const onResolved = vi.fn()
+    const onRescanQQ = vi.fn()
+    const onEditCookie = vi.fn()
+    stubFetch({
+      'POST /admin/api/accounts/a1/challenge/retry': () => json(200, { passed: true }),
+    })
 
-    for (let failure = 1; failure <= MAX_FRAME_ERRORS; failure++) {
-      fireEvent.error(screen.getByAltText('QQ 音乐验证窗口'))
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_RETRY_DELAY * 2 ** (failure - 1)))
-    }
-    expect(screen.getByText('验证窗口已关闭')).toBeInTheDocument()
-    expect(screen.queryByAltText('QQ 音乐验证窗口')).not.toBeInTheDocument()
+    render(
+      <QQVerificationDialog
+        challenge={baseChallenge}
+        onClose={onClose}
+        onResolved={onResolved}
+        onRescanQQ={onRescanQQ}
+        onEditCookie={onEditCookie}
+      />,
+      { wrapper: wrapperFor(createTestQueryClient()) },
+    )
 
-    fireEvent.click(screen.getByRole('button', { name: '重新连接' }))
-    await act(() => vi.advanceTimersByTimeAsync(0))
-    expect(screen.getByAltText('QQ 音乐验证窗口')).toBeInTheDocument()
+    const link = screen.getByRole('link', { name: '打开 QQ 验证页' })
+    expect(link).toHaveAttribute('href', baseChallenge.url)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '重新扫码 QQ' }))
+    expect(onRescanQQ).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: '更新 Cookie' }))
+    expect(onEditCookie).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: '重试播放' }))
+    expect(onResolved).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back to y.qq.com when the challenge URL is not on c.y.qq.com', () => {
+    render(
+      <QQVerificationDialog
+        challenge={{ ...baseChallenge, url: 'https://evil.example/phish' }}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+        onRescanQQ={vi.fn()}
+        onEditCookie={vi.fn()}
+      />,
+      { wrapper: wrapperFor(createTestQueryClient()) },
+    )
+
+    expect(screen.getByRole('link', { name: '打开 QQ 验证页' })).toHaveAttribute('href', 'https://y.qq.com/')
+  })
+
+  it('keeps the dialog open when playback retry still requires verification', async () => {
+    const onResolved = vi.fn()
+    stubFetch({
+      'POST /admin/api/accounts/a1/challenge/retry': () => json(200, { passed: false }),
+    })
+
+    render(
+      <QQVerificationDialog
+        challenge={baseChallenge}
+        onClose={vi.fn()}
+        onResolved={onResolved}
+        onRescanQQ={vi.fn()}
+        onEditCookie={vi.fn()}
+      />,
+      { wrapper: wrapperFor(createTestQueryClient()) },
+    )
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: '重试播放' }))
+    expect(onResolved).not.toHaveBeenCalled()
   })
 })

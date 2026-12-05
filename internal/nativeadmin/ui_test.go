@@ -66,6 +66,9 @@ func TestServePageInjectsNonce(t *testing.T) {
 	if match == nil || !strings.Contains(policy, "style-src 'self' 'nonce-"+match[1]+"'") {
 		t.Fatalf("policy lacks nonce: %q", policy)
 	}
+	if !strings.Contains(policy, "frame-src 'none'") {
+		t.Fatalf("policy should forbid frames: %q", policy)
+	}
 	if !strings.Contains(body, `nonce="`+match[1]+`"`) {
 		t.Fatal("page nonce does not match policy")
 	}

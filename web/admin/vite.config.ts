@@ -20,9 +20,9 @@ function stripSonnerStyleInjection(): Plugin {
   }
 }
 
-// Paths the Go admin handles: the JSON API and the Qishui verification sandbox.
-// In development they are proxied to a running `meting`; see README.
-const BACKEND_PREFIXES = ['/admin/api', '/admin/qr']
+// Path the Go admin handles: the JSON API.
+// In development it is proxied to a running `meting`; see README.
+const BACKEND_PREFIXES = ['/admin/api']
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')

@@ -15,7 +15,6 @@ import (
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
-	"github.com/nova1751/openmusic-meting-api-go/internal/qishui"
 	"github.com/nova1751/openmusic-meting-api-go/internal/store"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
@@ -35,8 +34,6 @@ type Options struct {
 	Netease    *netease.Client
 	Kugou      *kugou.Client
 	Tencent    *tencent.Client
-	QishuiQR   *qishui.QRBrowser
-	QQBrowser  *tencent.VerificationBrowser
 	Validators map[string]music.AccountValidator
 
 	// OpenMusicAuthFromEnv is true when OPENMUSIC_AUTH_ENABLED overrides the stored setting.
@@ -149,11 +146,7 @@ func (a *Admin) routes() {
 	a.handle("POST /admin/api/accounts/{id}/refresh", adminOnly, a.refreshAccount)
 
 	a.handle("GET /admin/api/accounts/challenges", adminOnly, a.listChallenges)
-	a.handle("POST /admin/api/accounts/{id}/challenge", adminOnly, a.openChallenge)
-	a.handle("GET /admin/api/accounts/{id}/challenge/frame", adminOnly, a.challengeFrame)
-	a.handle("POST /admin/api/accounts/{id}/challenge/pointer", adminOnly, a.challengePointer)
 	a.handle("POST /admin/api/accounts/{id}/challenge/retry", adminOnly, a.retryChallenge)
-	a.handle("DELETE /admin/api/accounts/{id}/challenge", adminOnly, a.closeChallenge)
 
 	a.handle("POST /admin/api/qr", adminOnly, a.createQR)
 	a.handle("GET /admin/api/qr/image", adminOnly, a.qrImage)
@@ -181,8 +174,6 @@ func (a *Admin) routes() {
 	a.handle("POST /admin/api/webhook/test", adminOnly, a.testWebhook)
 
 	a.mux.HandleFunc("GET "+assetsRoot, serveAsset)
-	a.mux.HandleFunc(qishuiAssetsRoot, a.qishuiAsset)
-	a.mux.HandleFunc(qishuiVerifyRoot, a.qishuiVerify)
 }
 
 // PagePath reports whether path is the configured admin page.

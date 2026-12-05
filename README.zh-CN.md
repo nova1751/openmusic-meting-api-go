@@ -12,7 +12,7 @@
 | 四平台曲库、取链和漫游 | 取链依赖授权账号，汽水还需要签名服务 |
 | 房间私有音乐和漫游 | |
 | 汽水音频源信息、解密和范围读取 | |
-| 管理后台：音源账号、扫码登录、API Token、多用户与角色、双重验证、共享账号、监测、Webhook 和备份 | 汽水扫码和交互式验证需要 Chromium |
+| 管理后台：音源账号、扫码登录、API Token、多用户与角色、双重验证、共享账号、监测、Webhook 和备份 | 网易云、QQ、酷狗支持纯 Go 扫码；汽水登录与 QQ 交互验证引导在本机 Chrome 完成 |
 | OpenMusic 令牌和请求签名 | |
 | 一次性导入 OpenMusic-Meting-API（Node.js）数据目录 | 见 [从 Node.js 迁移](#从-nodejs-迁移) |
 | 存活与就绪检查 | `/livez` 和 `/readyz` |
@@ -123,7 +123,6 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | `NETEASE_ACCOUNTS_FILE` | 未设置 | 账号文件模式的网易云账号 |
 | `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台的账号文件 |
 | `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务的后备地址；后台保存的值优先 |
-| `QISHUI_SECURITY_ASSETS_DIR`、`QISHUI_CHROMIUM_PATH` | 未设置 | 汽水扫码的已有 SDK 目录和可选 Chromium 路径 |
 | `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关 JSON 配置文件 |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | 网站网关监听地址；只允许回环地址 |
 | `MUSIC_ORIGIN_SECRET` | 未设置 | 网站网关与可信边缘代理共享的密钥，至少 32 字节 |
@@ -147,7 +146,7 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 
 同一数据目录同一时间只能由一个进程使用。后台设置中开启备份后，服务在启动时、账号/Token/用户变更后以及本地每天零点后创建快照。密钥通过 `METING_COOKIE_ENCRYPTION_KEY` 提供，或 `METING_COOKIE_KEY_FILE` 位于数据目录之外时，需要单独备份密钥；备份不会把它复制到别处。
 
-管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。登录失败只会对猜错的客户端锁定该用户名，猜测大量用户名的客户端本身也会被锁定。请把 `ADMIN_CLIENT_IP_HEADER` 设为代理写入客户端地址的那一个请求头：nginx 配置 `proxy_set_header X-Real-IP $remote_addr` 时用 `X-Real-IP`；Caddy 或 nginx 使用 `$proxy_add_x_forwarded_for` 时用 `X-Forwarded-For`（取最右侧一项）。只信任这一个请求头，因为代理会原样转发客户端自带的其他请求头。未设置时所有访客共用代理的地址，锁定会作用于所有人。QQ 续期需要已保存的设备档案和续期凭据。Chromium 和汽水 SDK 资源的说明见 [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)。
+管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。登录失败只会对猜错的客户端锁定该用户名，猜测大量用户名的客户端本身也会被锁定。请把 `ADMIN_CLIENT_IP_HEADER` 设为代理写入客户端地址的那一个请求头：nginx 配置 `proxy_set_header X-Real-IP $remote_addr` 时用 `X-Real-IP`；Caddy 或 nginx 使用 `$proxy_add_x_forwarded_for` 时用 `X-Forwarded-For`（取最右侧一项）。只信任这一个请求头，因为代理会原样转发客户端自带的其他请求头。未设置时所有访客共用代理的地址，锁定会作用于所有人。QQ 续期需要已保存的设备档案和续期凭据。服务端不运行无头 Chromium：网易云、QQ 与酷狗均支持纯 Go 扫码登录，汽水账号添加与 QQ 交互验证则在后台引导管理员在本机 Chrome 中完成。
 
 网站网关仅允许配置中的歌单、专辑和相应媒体 ID，并校验来源密钥及 Origin。仍需在边缘代理实施限流；Origin 可被非浏览器客户端伪造，公开播放链接也可能被复制。
 
@@ -224,7 +223,7 @@ pnpm run build   # 仅在需要本地自包含二进制时执行；输出到 ../
 go generate ./internal/adminapi   # 输出到 web/admin/src/lib/api-types.ts
 ```
 
-日常开发时，先以 `METING_NATIVE_ADMIN=true` 运行 `meting`，再启动 Vite 开发服务器。它把 `/admin/api` 和 `/admin/qr`
+日常开发时，先以 `METING_NATIVE_ADMIN=true` 运行 `meting`，再启动 Vite 开发服务器。它把 `/admin/api`
 请求代理到 `ADMIN_BACKEND`，并把 `Origin` 改为 `ADMIN_ORIGIN`（必须与 `PUBLIC_BASE_URL` 相同）。然后打开 `http://localhost:5173/admin/`。
 
 ```sh

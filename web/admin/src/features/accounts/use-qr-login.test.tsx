@@ -7,14 +7,11 @@ import { POLL_INTERVAL, useQRLogin } from './use-qr-login'
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
-function setup(statuses: Array<QRStatus | { status: QRStatus; verifyKey: string }> = []) {
+function setup(statuses: QRStatus[] = []) {
   const queue = [...statuses]
   const { calls } = stubFetch({
     'POST /admin/api/qr': () => json(204),
-    'POST /admin/api/qr/poll': () => {
-      const next = queue.shift() ?? 'waiting'
-      return json(200, typeof next === 'string' ? { status: next } : next)
-    },
+    'POST /admin/api/qr/poll': () => json(200, { status: queue.shift() ?? 'waiting' }),
     'DELETE /admin/api/qr': () => json(204),
   })
   const client = createTestQueryClient()
@@ -119,26 +116,11 @@ describe('useQRLogin', () => {
     expect(calls()).not.toContain('DELETE /admin/api/qr')
   })
 
-  it('resumes polling after the Qishui second verification', async () => {
-    const { result } = setup([{ status: 'second_verify', verifyKey: 'k1' }, 'confirmed'])
-    await act(() => result.current.start('qishui'))
-    await tick()
-    expect(result.current.verifyKey).toBe('k1')
-    await tick()
-    expect(result.current.status).toBe('second_verify')
-
-    act(() => result.current.resume())
-    expect(result.current.verifyKey).toBe('')
-    await tick()
-    expect(result.current.status).toBe('confirmed')
-  })
-
   it('keeps its functions stable across renders', async () => {
     const { result, rerender } = setup()
-    const { start, resume, reset } = result.current
+    const { start, reset } = result.current
     rerender()
     expect(result.current.start).toBe(start)
-    expect(result.current.resume).toBe(resume)
     expect(result.current.reset).toBe(reset)
   })
 })

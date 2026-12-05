@@ -32,7 +32,7 @@ describe('OverviewPanel', () => {
           },
         ]),
       'GET /admin/api/accounts/challenges': () =>
-        json(200, [{ accountId: 'a2', nickname: 'qq', note: '', songmid: 'm1', expiresAt: 2 }]),
+        json(200, [{ accountId: 'a2', nickname: 'qq', note: '', songmid: 'm1', url: 'https://c.y.qq.com/verify', expiresAt: 2 }]),
       'GET /admin/api/monitor': () => json(200, { enabled: true, interval: 30 }),
       'GET /admin/api/monitor/status': () =>
         json(200, { checking: false, lastCheckAt: 1700000000000, checkCount: 4, errorCount: 0 }),

@@ -11,7 +11,7 @@ import (
 )
 
 var qrNotes = map[string]string{
-	"netease": "网易云扫码登录", "tencent": "QQ 音乐扫码登录", "kugou": "酷狗扫码登录", "qishui": "汽水扫码登录",
+	"netease": "网易云扫码登录", "tencent": "QQ 音乐扫码登录", "kugou": "酷狗扫码登录",
 }
 
 // createQR starts a scan-to-login flow for one platform; a session holds at most one.
@@ -43,11 +43,8 @@ func (a *Admin) createQR(w http.ResponseWriter, r *http.Request, s *session) {
 		}
 		s.qqQR, err = a.Tencent.CreateQR(ctx)
 	case adminapi.PlatformQishui:
-		if a.QishuiQR == nil {
-			writeError(w, http.StatusNotImplemented, "汽水扫码需要配置 Chromium 和安全组件")
-			return
-		}
-		s.qishuiQR, err = a.QishuiQR.CreateQR(ctx)
+		writeError(w, http.StatusBadRequest, "汽水音乐请通过本机 Chrome 登录后手动粘贴 Cookie")
+		return
 	default:
 		writeError(w, http.StatusBadRequest, "不支持这个平台的扫码登录")
 		return
@@ -74,8 +71,6 @@ func (a *Admin) qrImage(w http.ResponseWriter, r *http.Request, s *session) {
 		link = s.qr.URL()
 	case s.kugouQR != nil:
 		link = s.kugouQR.URL()
-	case s.qishuiQR != nil:
-		link = s.qishuiQR.URL()
 	}
 	s.mu.Unlock()
 	if link == "" {
@@ -114,9 +109,6 @@ func (a *Admin) pollQR(w http.ResponseWriter, r *http.Request, s *session) {
 	case s.qqQR != nil:
 		platform = "tencent"
 		status, cookie = s.qqQR.Poll()
-	case s.qishuiQR != nil:
-		platform = "qishui"
-		status, cookie, err = s.qishuiQR.Poll(ctx)
 	default:
 		writeError(w, http.StatusNotFound, "请先创建二维码")
 		return
@@ -126,16 +118,7 @@ func (a *Admin) pollQR(w http.ResponseWriter, r *http.Request, s *session) {
 		return
 	}
 	response := adminapi.QRPollResponse{Status: adminapi.QRStatus(status)}
-	switch {
-	case platform == "qishui" && status == string(adminapi.QRStatusSecondVerify):
-		if s.qishuiVerifyKey == "" {
-			if s.qishuiVerifyKey, err = randomToken(32); err != nil {
-				a.internalError(w, r, err)
-				return
-			}
-		}
-		response.VerifyKey = s.qishuiVerifyKey
-	case status == string(adminapi.QRStatusConfirmed):
+	if status == string(adminapi.QRStatusConfirmed) {
 		profile, err := a.checkAccount(ctx, platform, cookie)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, "扫码成功，但平台未能验证账号，请重新扫码")

@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { CheckCircle2Icon, PlusIcon, ShieldCheckIcon } from 'lucide-react'
+import { CheckCircle2Icon, ExternalLinkIcon, ShieldCheckIcon } from 'lucide-react'
 import { useId, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
@@ -16,7 +16,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 import { FieldGroup } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -24,10 +23,9 @@ import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { api } from '@/lib/api'
-import type { Account, CreateAccountRequest, ValidateAccountRequest, ValidateAccountResponse } from '@/lib/api-types'
+import type { Account, CreateAccountRequest, Platform, ValidateAccountRequest, ValidateAccountResponse } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import { MEMBERSHIP_LABELS, PLATFORM_VALUES } from '@/lib/types'
-import { cn } from '@/lib/utils'
 import { accountNote, cookieText } from '@/lib/validation'
 import { PLATFORM_COOKIE_GUIDES } from './platform-cookie-guide'
 import { PlatformSelect } from './platform-select'
@@ -39,18 +37,20 @@ const schema = z.object({
   skipValidation: z.boolean(),
 })
 type Values = z.infer<typeof schema>
-const DEFAULTS: Values = { platform: 'netease', cookie: '', note: '', skipValidation: false }
 
 interface ManualAccountDialogProps {
-  /** Show only the icon on small screens; the label stays available to screen readers. */
-  compact?: boolean
+  open: boolean
+  initialPlatform: Platform
+  onOpenChange: (open: boolean) => void
 }
 
-export function ManualAccountDialog({ compact = false }: ManualAccountDialogProps) {
+export function ManualAccountDialog({ open, initialPlatform, onOpenChange }: ManualAccountDialogProps) {
   const formId = useId()
-  const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<ValidateAccountResponse | null>(null)
-  const form = useForm<Values>({ resolver: zodResolver(schema), defaultValues: DEFAULTS })
+  const form = useForm<Values>({
+    resolver: zodResolver(schema),
+    defaultValues: { platform: initialPlatform, cookie: '', note: '', skipValidation: false },
+  })
   const platform = useWatch({ control: form.control, name: 'platform' })
   const skipValidation = useWatch({ control: form.control, name: 'skipValidation' })
 
@@ -63,7 +63,7 @@ export function ManualAccountDialog({ compact = false }: ManualAccountDialogProp
     mutationFn: (body: CreateAccountRequest) => api.post<Account>('/accounts', body),
     invalidate: [keys.accounts],
     success: '音源账号已保存',
-    onSuccess: () => changeOpen(false),
+    onSuccess: () => handleOpenChange(false),
   })
 
   function submit(values: Values) {
@@ -83,26 +83,20 @@ export function ManualAccountDialog({ compact = false }: ManualAccountDialogProp
     validate.mutate({ platform: values.platform, cookie: values.cookie })
   }
 
-  function changeOpen(next: boolean) {
-    setOpen(next)
+  function handleOpenChange(next: boolean) {
     setPreview(null)
-    if (!next) form.reset(DEFAULTS)
+    if (!next) form.reset({ platform: initialPlatform, cookie: '', note: '', skipValidation: false })
+    onOpenChange(next)
   }
 
   const guide = PLATFORM_COOKIE_GUIDES[platform]
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm" variant="outline">
-          <PlusIcon />
-          <span className={cn(compact && 'max-sm:sr-only')}>手动添加</span>
-        </Button>
-      </DialogTrigger>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className="max-h-[90svh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>手动添加音源账号</DialogTitle>
-          <DialogDescription>粘贴账号 Cookie，默认在服务端验证后保存。</DialogDescription>
+          <DialogDescription>在本机 Chrome 登录后复制 Cookie 粘贴到下方，默认在服务端验证后保存。</DialogDescription>
         </DialogHeader>
         <form id={formId} onSubmit={form.handleSubmit(submit)} noValidate>
           <FieldGroup>
@@ -131,13 +125,21 @@ export function ManualAccountDialog({ compact = false }: ManualAccountDialogProp
                 />
               )}
             </FormField>
-            <GuideCollapsible title={guide.title}>
+            <GuideCollapsible key={platform} title={guide.title} defaultOpen={platform === 'qishui'}>
               <ol className="text-muted-foreground list-decimal space-y-1 pl-4">
                 {guide.steps.map(step => (
                   <li key={step}>{step}</li>
                 ))}
               </ol>
               {guide.note && <p className="text-muted-foreground mt-2">{guide.note}</p>}
+              <div className="mt-2.5">
+                <Button type="button" size="sm" variant="outline" asChild>
+                  <a href={guide.loginUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLinkIcon />
+                    在 Chrome 打开 {guide.loginLabel}
+                  </a>
+                </Button>
+              </div>
             </GuideCollapsible>
             {preview && (
               <Alert variant={preview.valid ? 'default' : 'destructive'}>

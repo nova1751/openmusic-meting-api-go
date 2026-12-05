@@ -1,5 +1,5 @@
-import { CircleAlertIcon, CircleCheckIcon, QrCodeIcon, SmartphoneIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { CircleAlertIcon, CircleCheckIcon, SmartphoneIcon } from 'lucide-react'
+import { useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -7,7 +7,6 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 import { Field, FieldLabel } from '@/components/ui/field'
 import { Spinner } from '@/components/ui/spinner'
@@ -16,47 +15,35 @@ import { cn } from '@/lib/utils'
 import { PlatformSelect } from './platform-select'
 import { useQRLogin } from './use-qr-login'
 
-const VERIFY_COMPLETE = 'qishui-second-verify-complete'
+export type QRPlatform = Exclude<Platform, 'qishui'>
+
+const QR_PLATFORMS: readonly QRPlatform[] = ['netease', 'tencent', 'kugou']
 
 const STATUS_TEXT: Partial<Record<QRStatus, string>> = {
   scanned: '已扫码，请在手机上确认。',
-  second_verify: '请完成汽水音乐二次验证。',
   confirmed: '登录成功，账号已保存。',
   expired: '二维码已过期，请重新生成。',
   error: '扫码连接或登录失败，请重试。',
 }
 
 interface QRLoginDialogProps {
-  /** Show only the icon on small screens; the label stays available to screen readers. */
-  compact?: boolean
+  open: boolean
+  initialPlatform: QRPlatform
+  onOpenChange: (open: boolean) => void
+  onManualQishui?: () => void
 }
 
-export function QRLoginDialog({ compact = false }: QRLoginDialogProps) {
+export function QRLoginDialog({ open, initialPlatform, onOpenChange, onManualQishui }: QRLoginDialogProps) {
   const id = useId()
-  const [open, setOpen] = useState(false)
-  const [platform, setPlatform] = useState<Platform>('netease')
+  const [platform, setPlatform] = useState<QRPlatform>(initialPlatform)
   const qr = useQRLogin()
-  const { status, failure, image: imageSrc, verifyKey, starting, resume } = qr
-  const frame = useRef<HTMLIFrameElement>(null)
-
-  // The sandboxed verification page reports completion with postMessage.
-  // resume is stable, so the listener only changes with the verification key.
-  useEffect(() => {
-    if (!verifyKey) return
-    function onMessage(event: MessageEvent) {
-      if (event.origin !== 'null' || event.source !== frame.current?.contentWindow) return
-      if (event.data?.type !== VERIFY_COMPLETE || event.data?.key !== verifyKey) return
-      resume()
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [verifyKey, resume])
+  const { status, failure, image: imageSrc, starting } = qr
 
   const start = () => qr.start(platform)
 
-  function changeOpen(next: boolean) {
-    setOpen(next)
+  function handleOpenChange(next: boolean) {
     if (!next) qr.reset()
+    onOpenChange(next)
   }
 
   const message = failure || (status && (STATUS_TEXT[status] ?? '请使用所选音乐 App 扫码。'))
@@ -64,22 +51,21 @@ export function QRLoginDialog({ compact = false }: QRLoginDialogProps) {
   const failed = status === 'error' || status === 'expired'
 
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
-        <Button size="sm">
-          <QrCodeIcon />
-          <span className={cn(compact && 'max-sm:sr-only')}>扫码登录</span>
-        </Button>
-      </DialogTrigger>
-      <DialogContent className={cn(verifyKey && 'sm:max-w-[584px]')}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent>
         <DialogHeader>
           <DialogTitle>扫码登录</DialogTitle>
-          <DialogDescription>选择平台后生成二维码，使用对应音乐 App 扫码确认。</DialogDescription>
+          <DialogDescription>支持网易云、QQ 与酷狗音乐纯协议扫码，使用对应音乐 App 扫码确认即可。</DialogDescription>
         </DialogHeader>
         <div className="flex items-end gap-2">
           <Field className="flex-1">
             <FieldLabel htmlFor={`${id}-platform`}>扫码平台</FieldLabel>
-            <PlatformSelect id={`${id}-platform`} value={platform} onValueChange={setPlatform} />
+            <PlatformSelect
+              id={`${id}-platform`}
+              platforms={QR_PLATFORMS}
+              value={platform}
+              onValueChange={next => setPlatform(next as QRPlatform)}
+            />
           </Field>
           <Button onClick={start} disabled={starting}>
             {starting && <Spinner />}
@@ -88,26 +74,14 @@ export function QRLoginDialog({ compact = false }: QRLoginDialogProps) {
         </div>
         {status && (
           <div className="flex flex-col items-center gap-4 rounded-lg border p-4">
-            {verifyKey ? (
-              <iframe
-                ref={frame}
-                src={`/admin/qr/qishui/security/security_host.html?key=${encodeURIComponent(verifyKey)}`}
-                sandbox="allow-scripts"
-                title="汽水音乐二次验证"
-                width={520}
-                height={650}
-                className="max-w-full rounded-md border"
+            {imageSrc && !done && (
+              <img
+                src={imageSrc}
+                alt="使用所选音乐 App 扫描二维码"
+                width={224}
+                height={224}
+                className={cn('rounded-md bg-white p-2', failed && 'opacity-30')}
               />
-            ) : (
-              imageSrc && !done && (
-                <img
-                  src={imageSrc}
-                  alt="使用所选音乐 App 扫描二维码"
-                  width={224}
-                  height={224}
-                  className={cn('rounded-md bg-white p-2', failed && 'opacity-30')}
-                />
-              )
             )}
             <p
               className={cn(
@@ -121,6 +95,21 @@ export function QRLoginDialog({ compact = false }: QRLoginDialogProps) {
             </p>
           </div>
         )}
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          汽水音乐需通过本机 Chrome 登录后复制 Cookie 添加。
+          {onManualQishui && (
+            <button
+              type="button"
+              onClick={() => {
+                handleOpenChange(false)
+                onManualQishui()
+              }}
+              className="text-foreground ml-1 underline underline-offset-4 hover:opacity-80"
+            >
+              前往手动添加汽水账号
+            </button>
+          )}
+        </p>
       </DialogContent>
     </Dialog>
   )

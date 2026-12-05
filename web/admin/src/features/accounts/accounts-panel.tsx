@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { MusicIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react'
+import { MusicIcon, PlusIcon, QrCodeIcon, RefreshCwIcon, SearchIcon, XIcon } from 'lucide-react'
 import { useDeferredValue, useState } from 'react'
 import { IconButton } from '@/components/icon-button'
 import { PageHeader } from '@/components/page-header'
@@ -11,15 +11,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { useApiMutation } from '@/hooks/use-api-mutation'
-import { api, segment } from '@/lib/api'
-import type { Platform } from '@/lib/api-types'
+import type { Account, Platform, TencentChallenge } from '@/lib/api-types'
 import { keys, queries } from '@/lib/queries'
 import { PLATFORMS, platformLabel } from '@/lib/types'
+import { cn } from '@/lib/utils'
 import { AccountItem } from './account-item'
+import { EditAccountDialog } from './edit-account-dialog'
 import { ManualAccountDialog } from './manual-account-dialog'
 import { QQVerificationDialog } from './qq-verification-dialog'
-import { QRLoginDialog } from './qr-login-dialog'
+import { QRLoginDialog, type QRPlatform } from './qr-login-dialog'
 
 type PlatformFilter = 'all' | Platform
 
@@ -28,23 +28,42 @@ export function AccountsPanel() {
   const queryClient = useQueryClient()
   const accounts = useQuery(queries.accounts())
   const challenges = useQuery(queries.challenges())
-  const [qqAccount, setQQAccount] = useState('')
+  const [manualDialog, setManualDialog] = useState<{ open: boolean; platform: Platform; seq: number }>({
+    open: false,
+    platform: 'netease',
+    seq: 0,
+  })
+  const [qrDialog, setQRDialog] = useState<{ open: boolean; platform: QRPlatform; seq: number }>({
+    open: false,
+    platform: 'netease',
+    seq: 0,
+  })
+  const [activeChallenge, setActiveChallenge] = useState<TencentChallenge | null>(null)
+  const [editingAccount, setEditingAccount] = useState<Account | null>(null)
   const [filter, setFilter] = useState<PlatformFilter>('all')
   const [search, setSearch] = useState('')
   const deferredSearch = useDeferredValue(search)
-  const pendingChallenges = new Set(challenges.data?.map(challenge => challenge.accountId))
 
-  const openQQ = useApiMutation({
-    mutationFn: (id: string) => api.post(`/accounts/${segment(id)}/challenge`),
-    onSuccess: (_, id) => setQQAccount(id),
-  })
+  const challengesByAccount = new Map((challenges.data ?? []).map(challenge => [challenge.accountId, challenge]))
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: keys.accounts })
 
+  const openManual = (platform: Platform = 'netease') =>
+    setManualDialog(current => ({ open: true, platform, seq: current.seq + 1 }))
+
+  const openQR = (platform: QRPlatform = 'netease') =>
+    setQRDialog(current => ({ open: true, platform, seq: current.seq + 1 }))
+
   const actions = (compact: boolean) => (
     <>
-      <ManualAccountDialog compact={compact} />
-      <QRLoginDialog compact={compact} />
+      <Button size="sm" variant="outline" onClick={() => openManual('netease')}>
+        <PlusIcon />
+        <span className={cn(compact && 'max-sm:sr-only')}>手动添加</span>
+      </Button>
+      <Button size="sm" onClick={() => openQR('netease')}>
+        <QrCodeIcon />
+        <span className={cn(compact && 'max-sm:sr-only')}>扫码登录</span>
+      </Button>
     </>
   )
 
@@ -145,19 +164,19 @@ export function AccountsPanel() {
       {visible.length > 0 ? (
         isMobile ? (
           <ItemGroup className="gap-3">
-            {visible.map(account => (
-              <AccountItem
-                key={account.id}
-                account={account}
-                layout="card"
-                hasChallenge={pendingChallenges.has(account.id)}
-                openQQ={{
-                  pending: openQQ.isPending,
-                  opening: openQQ.isPending && openQQ.variables === account.id,
-                  open: () => openQQ.mutate(account.id),
-                }}
-              />
-            ))}
+            {visible.map(account => {
+              const challenge = challengesByAccount.get(account.id)
+              return (
+                <AccountItem
+                  key={account.id}
+                  account={account}
+                  layout="card"
+                  hasChallenge={Boolean(challenge)}
+                  onOpenChallenge={() => challenge && setActiveChallenge(challenge)}
+                  onEdit={() => setEditingAccount(account)}
+                />
+              )
+            })}
           </ItemGroup>
         ) : (
           <div className="bg-card overflow-hidden rounded-lg border">
@@ -172,20 +191,19 @@ export function AccountsPanel() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {visible.map(account => (
-                  <AccountItem
-                    key={account.id}
-                    account={account}
-                    layout="row"
-                    hasChallenge={pendingChallenges.has(account.id)}
-                    // The server runs one verification browser, so every button waits.
-                    openQQ={{
-                      pending: openQQ.isPending,
-                      opening: openQQ.isPending && openQQ.variables === account.id,
-                      open: () => openQQ.mutate(account.id),
-                    }}
-                  />
-                ))}
+                {visible.map(account => {
+                  const challenge = challengesByAccount.get(account.id)
+                  return (
+                    <AccountItem
+                      key={account.id}
+                      account={account}
+                      layout="row"
+                      hasChallenge={Boolean(challenge)}
+                      onOpenChallenge={() => challenge && setActiveChallenge(challenge)}
+                      onEdit={() => setEditingAccount(account)}
+                    />
+                  )
+                })}
               </TableBody>
             </Table>
           </div>
@@ -229,11 +247,39 @@ export function AccountsPanel() {
         </div>
       )}
 
-      {qqAccount && (
+      <ManualAccountDialog
+        key={`manual-${manualDialog.seq}`}
+        open={manualDialog.open}
+        initialPlatform={manualDialog.platform}
+        onOpenChange={open => setManualDialog(current => ({ ...current, open }))}
+      />
+
+      <QRLoginDialog
+        key={`qr-${qrDialog.seq}`}
+        open={qrDialog.open}
+        initialPlatform={qrDialog.platform}
+        onOpenChange={open => setQRDialog(current => ({ ...current, open }))}
+        onManualQishui={() => openManual('qishui')}
+      />
+
+      {editingAccount && (
+        <EditAccountDialog account={editingAccount} onClose={() => setEditingAccount(null)} />
+      )}
+
+      {activeChallenge && (
         <QQVerificationDialog
-          accountId={qqAccount}
-          onClose={() => setQQAccount('')}
-          onResolved={() => setQQAccount('')}
+          challenge={activeChallenge}
+          onClose={() => setActiveChallenge(null)}
+          onResolved={() => setActiveChallenge(null)}
+          onRescanQQ={() => {
+            setActiveChallenge(null)
+            openQR('tencent')
+          }}
+          onEditCookie={() => {
+            const target = list.find(item => item.id === activeChallenge.accountId) ?? null
+            setActiveChallenge(null)
+            if (target) setEditingAccount(target)
+          }}
         />
       )}
     </div>

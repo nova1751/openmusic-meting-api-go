@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { ExternalLinkIcon } from 'lucide-react'
 import { useId } from 'react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
@@ -79,6 +80,14 @@ export function EditAccountDialog({ account, onClose }: EditAccountDialogProps) 
                 ))}
               </ol>
               {guide.note && <p className="text-muted-foreground mt-2">{guide.note}</p>}
+              <div className="mt-2.5">
+                <Button type="button" size="sm" variant="outline" asChild>
+                  <a href={guide.loginUrl} target="_blank" rel="noopener noreferrer">
+                    <ExternalLinkIcon />
+                    在 Chrome 打开 {guide.loginLabel}
+                  </a>
+                </Button>
+              </div>
             </GuideCollapsible>
           </FieldGroup>
         </form>

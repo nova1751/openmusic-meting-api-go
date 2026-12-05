@@ -108,6 +108,17 @@ func TestCancelQR(t *testing.T) {
 	expect(t, root.do(http.MethodDelete, "/admin/api/qr", nil), http.StatusForbidden)
 }
 
+func TestQishuiQRRejectedAndBrowserRoutesRemoved(t *testing.T) {
+	admin, _ := newTestAdmin(t)
+	root := login(t, admin, "admin", "local-fixture-password", "")
+	expect(t, root.do(http.MethodPost, "/admin/api/qr", map[string]string{"platform": "qishui"}), http.StatusBadRequest)
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts/a1/challenge", nil), http.StatusNotFound)
+	expect(t, root.do(http.MethodGet, "/admin/api/accounts/a1/challenge/frame", nil), http.StatusNotFound)
+	expect(t, root.do(http.MethodPost, "/admin/api/accounts/a1/challenge/pointer", nil), http.StatusNotFound)
+	expect(t, root.do(http.MethodDelete, "/admin/api/accounts/a1/challenge", nil), http.StatusNotFound)
+	expect(t, root.do(http.MethodGet, "/admin/qr/verify/abc", nil), http.StatusNotFound)
+}
+
 func TestCheckNowRunsInTheBackground(t *testing.T) {
 	admin, db := newTestAdmin(t)
 	root := login(t, admin, "admin", "local-fixture-password", "")

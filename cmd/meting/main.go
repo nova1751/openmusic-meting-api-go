@@ -330,17 +330,9 @@ func newAdmin(ctx context.Context, cfg config.Config, db *store.Store, keyFile s
 		logger.Warn("ADMIN_CLIENT_IP_HEADER is not set, so every visitor shares the proxy's address for login " +
 			"lockouts; set it to the header your reverse proxy writes (X-Forwarded-For or X-Real-IP)")
 	}
-	var qishuiQR *qishui.QRBrowser
-	if cfg.QishuiAssetsDir != "" {
-		var err error
-		if qishuiQR, err = qishui.NewQRBrowser(ctx, cfg.QishuiAssetsDir, cfg.QishuiChromiumPath); err != nil {
-			return nil, fmt.Errorf("initialize Qishui scanner: %w", err)
-		}
-	}
 	admin, err := nativeadmin.New(nativeadmin.Options{
 		Store: db, DataDir: cfg.DataDir, KeyFile: keyFile, Origin: cfg.PublicBase.String(), Logger: logger,
-		Netease: neteaseClient, Kugou: kgClient, Tencent: qqClient, QishuiQR: qishuiQR,
-		QQBrowser:            tencent.NewVerificationBrowser(ctx, cfg.QishuiChromiumPath),
+		Netease: neteaseClient, Kugou: kgClient, Tencent: qqClient,
 		Validators:           map[string]music.AccountValidator{"tencent": qqClient.Account, "kugou": kgClient.Account, "qishui": qsClient.Account},
 		OpenMusicAuthFromEnv: cfg.AssertionFromEnv,
 		ClientIPHeader:       cfg.AdminClientIPHeader,

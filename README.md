@@ -12,7 +12,7 @@ A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting
 | Four-provider catalog, playback and FM | Playback depends on provider credentials and, for Qishui, a signer |
 | Private room music and FM | |
 | Qishui audio source mode, decryption and range requests | |
-| Admin: provider accounts, QR login, API tokens, users and roles, 2FA, contributions, monitoring, webhooks and backups | Qishui QR login and interactive verification need Chromium |
+| Admin: provider accounts, QR login, API tokens, users and roles, 2FA, contributions, monitoring, webhooks and backups | Pure-Go QR login for NetEase, QQ and Kugou; Qishui login and QQ verification are guided for local Chrome |
 | OpenMusic token and request signing | |
 | One-time import of an OpenMusic-Meting-API (Node.js) data directory | See [Migrating from Node.js](#migrating-from-nodejs) |
 | Liveness and readiness endpoints | `/livez` and `/readyz` |
@@ -123,7 +123,6 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 | `NETEASE_ACCOUNTS_FILE` | Unset | NetEase account file for the account-file mode |
 | `TENCENT_ACCOUNTS_FILE`, `KUGOU_ACCOUNTS_FILE`, `QISHUI_ACCOUNTS_FILE` | Unset | Account files for the other providers |
 | `QISHUI_SIGNER_URL`, `LOUDNESS_SERVICE_URL` | Unset | Fallback service addresses; values saved in the admin take precedence |
-| `QISHUI_SECURITY_ASSETS_DIR`, `QISHUI_CHROMIUM_PATH` | Unset | Existing SDK assets for Qishui QR login, and the optional Chromium executable |
 | `METING_SITE_GATEWAY_CONFIG` | Unset | Optional website gateway JSON configuration file |
 | `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | Loopback-only website gateway listener |
 | `MUSIC_ORIGIN_SECRET` | Unset | Shared key for the website gateway and trusted edge proxy; at least 32 bytes |
@@ -147,7 +146,7 @@ QQ Music, Kugou and Qishui use the same format with `TENCENT_ACCOUNTS_FILE`, `KU
 
 Only one process may use a data directory at a time. With backups enabled in the admin settings, a snapshot is taken at startup, after account, token or user changes, and shortly after local midnight. Back up the key separately when it comes from `METING_COOKIE_ENCRYPTION_KEY` or from a `METING_COOKIE_KEY_FILE` outside the data directory; backups never copy it out of where you put it.
 
-The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. Failed logins lock a username only for the client that guessed wrong, and lock a client that guesses many usernames. Set `ADMIN_CLIENT_IP_HEADER` to the one header your proxy writes with the client address: `X-Real-IP` for nginx with `proxy_set_header X-Real-IP $remote_addr`, or `X-Forwarded-For` for Caddy or nginx with `$proxy_add_x_forwarded_for` (the rightmost entry is used). Only that header is trusted, because a proxy passes other client-supplied headers through. Without it every visitor shares the proxy's address, so a lockout applies to everyone. QQ account renewal requires saved device and refresh credentials. See the [migration guide](./docs/MIGRATE_NODE_TO_GO.md) for Chromium and the Qishui security assets.
+The admin is served at `/admin` by default; the path can be changed in its settings. It uses same-origin HttpOnly sessions with CSRF protection, so put it behind a TLS reverse proxy whose public origin matches `PUBLIC_BASE_URL`, and do not expose the loopback listener directly. Failed logins lock a username only for the client that guessed wrong, and lock a client that guesses many usernames. Set `ADMIN_CLIENT_IP_HEADER` to the one header your proxy writes with the client address: `X-Real-IP` for nginx with `proxy_set_header X-Real-IP $remote_addr`, or `X-Forwarded-For` for Caddy or nginx with `$proxy_add_x_forwarded_for` (the rightmost entry is used). Only that header is trusted, because a proxy passes other client-supplied headers through. Without it every visitor shares the proxy's address, so a lockout applies to everyone. QQ account renewal requires saved device and refresh credentials. The service does not run headless Chromium: NetEase, QQ and Kugou support direct QR login in Go, while Qishui login and QQ interactive verification guide operators to use their own local Chrome browser.
 
 The optional website gateway restricts collections and media IDs and checks its shared key and Origin. An edge rate limit remains necessary; Origin can be forged outside browsers and public playback links can be copied.
 
@@ -227,7 +226,7 @@ go generate ./internal/adminapi   # writes web/admin/src/lib/api-types.ts
 ```
 
 For day-to-day development, run `meting` with `METING_NATIVE_ADMIN=true` and start the Vite dev server. It proxies
-`/admin/api` and `/admin/qr` to `ADMIN_BACKEND` and sets their `Origin` to `ADMIN_ORIGIN`, which must equal
+`/admin/api` to `ADMIN_BACKEND` and sets its `Origin` to `ADMIN_ORIGIN`, which must equal
 `PUBLIC_BASE_URL`. Open `http://localhost:5173/admin/`.
 
 ```sh

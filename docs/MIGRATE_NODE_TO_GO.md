@@ -92,7 +92,7 @@ docker compose -f compose.yaml -f compose.import.yaml up -d --build --wait
 3. 按启用的平台测试搜索、歌词、会员取链和 FM。汽水另测签名服务和带 `Range` 的音频请求，房间私有账号也单独验证。
 4. 使用反向代理时，检查响应里的播放、歌词和封面地址；客户端依赖特定域名或前缀时设置 `PUBLIC_BASE_URL`。
    签名覆盖服务实际收到的路径和查询串，代理不能改写参与签名的部分。
-5. 使用测试账号验证 QQ 续期、官方验证和汽水二次验证，检查 Token 撤销后请求立即失败。
+5. 使用测试账号验证 QQ 续期、QQ 验证引导流程和手动粘贴汽水 Cookie，检查 Token 撤销后请求立即失败。
 
 ## 5. 切换
 
@@ -116,11 +116,9 @@ docker compose -f compose.yaml -f compose.import.yaml up -d --build --wait
    账号文件和含 Token 的配置只给服务用户读取权限。
 4. 先在额外端口验证，再切换流量。
 
-## 汽水扫码与 Chromium
+## 汽水登录与 QQ 交互验证
 
-汽水扫码需要安装 Chromium，并将 `QISHUI_SECURITY_ASSETS_DIR` 指向原部署的 `src/providers/qishui/security`。可通过
-`QISHUI_CHROMIUM_PATH` 指定浏览器路径，QQ 官方验证窗口也使用这个浏览器。默认容器镜像不含 Chromium，可在宿主机
-运行二进制，或使用安装了浏览器的派生镜像。
+服务端不再依赖无头 Chromium，也不再读取 `QISHUI_SECURITY_ASSETS_DIR` 或 `QISHUI_CHROMIUM_PATH`。网易云、QQ 音乐与酷狗均使用纯 Go 协议直接扫码登录；汽水音乐账号可在管理后台按引导在本机 Chrome 登录后手动复制 Cookie 添加，QQ 音乐触发上游安全校验时也在后台引导管理员通过重新扫码、本机 Chrome 验证页或更新 Cookie 完成恢复。
 
 ## 网站网关
 
@@ -144,5 +142,5 @@ docker compose -f compose.yaml -f compose.import.yaml up -d --build --wait
 
 - Go 后台使用同源 HttpOnly 会话和 CSRF 防护，不提供原 Node 控制台的 `X-Auth-Username` / `X-Auth-Token` 接口。
 - 汽水音频缓存位于数据目录的 `qishui-audio-cache`，上限 512 MiB，六小时过期。Node.js 的旧缓存不迁移。
-- 已验证真实上游的四平台搜索、二维码生成与等待状态。扫码确认、会员取链、QQ 续期和汽水二次验证已通过 mock 对照，
+- 已验证真实上游的网易云、QQ、酷狗搜索与扫码生成。扫码确认、会员取链与 QQ 续期已通过 mock 对照，
   生产环境仍需用部署方的真实账号与签名服务验收。

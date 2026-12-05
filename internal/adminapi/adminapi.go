@@ -163,20 +163,14 @@ type ValidateAccountResponse struct {
 	Profile *AccountProfile `json:"profile" tstype:"AccountProfile | null,required"`
 }
 
-// TencentChallenge is a QQ Music account waiting for the official
-// verification page to be completed.
+// TencentChallenge is a QQ Music account waiting for verification or fresh login.
 type TencentChallenge struct {
 	AccountID string `json:"accountId"`
 	Nickname  string `json:"nickname"`
 	Note      string `json:"note"`
 	SongMID   string `json:"songmid"`
+	URL       string `json:"url"`
 	ExpiresAt int64  `json:"expiresAt"`
-}
-
-type PointerEvent struct {
-	Type string  `json:"type"`
-	X    float64 `json:"x"`
-	Y    float64 `json:"y"`
 }
 
 type RetryPlayResponse struct {
@@ -192,18 +186,15 @@ type CreateQRRequest struct {
 type QRStatus string
 
 const (
-	QRStatusWaiting      QRStatus = "waiting"
-	QRStatusScanned      QRStatus = "scanned"
-	QRStatusConfirmed    QRStatus = "confirmed"
-	QRStatusExpired      QRStatus = "expired"
-	QRStatusError        QRStatus = "error"
-	QRStatusSecondVerify QRStatus = "second_verify"
+	QRStatusWaiting   QRStatus = "waiting"
+	QRStatusScanned   QRStatus = "scanned"
+	QRStatusConfirmed QRStatus = "confirmed"
+	QRStatusExpired   QRStatus = "expired"
+	QRStatusError     QRStatus = "error"
 )
 
 type QRPollResponse struct {
 	Status QRStatus `json:"status"`
-	// VerifyKey is set with second_verify; it opens the Qishui sandbox page.
-	VerifyKey string `json:"verifyKey,omitempty"`
 }
 
 // API tokens

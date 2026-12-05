@@ -26,16 +26,14 @@ type Config struct {
 	// AssertionFromEnv is true when OPENMUSIC_AUTH_ENABLED fixes RequireAssertion.
 	AssertionFromEnv bool
 	// Accounts come from the *_ACCOUNTS_FILE variables when there is no data directory.
-	Accounts           map[string][]music.Account
-	QishuiSigner       string
-	LoudnessURL        string
-	QishuiAssetsDir    string
-	QishuiChromiumPath string
-	RequestTimeout     time.Duration
-	DJPageDelay        time.Duration
-	SiteGatewayConfig  string
-	SiteGatewayAddr    string
-	SiteGatewaySecret  string
+	Accounts          map[string][]music.Account
+	QishuiSigner      string
+	LoudnessURL       string
+	RequestTimeout    time.Duration
+	DJPageDelay       time.Duration
+	SiteGatewayConfig string
+	SiteGatewayAddr   string
+	SiteGatewaySecret string
 	// DataDir holds the SQLite database, the credential key and backups.
 	DataDir string
 	// ImportNodeDir is a Node.js data directory loaded once into an empty database.
@@ -72,14 +70,12 @@ func Load() (Config, error) {
 		SiteGatewayAddr:   os.Getenv("METING_SITE_GATEWAY_ADDR"),
 		SiteGatewaySecret: os.Getenv("MUSIC_ORIGIN_SECRET"),
 		DataDir:           os.Getenv("METING_DATA_DIR"), ImportNodeDir: os.Getenv("METING_IMPORT_NODE_DIR"),
-		CookieKeyFile:      os.Getenv("METING_COOKIE_KEY_FILE"),
-		CookieKeyValue:     os.Getenv("METING_COOKIE_ENCRYPTION_KEY"),
-		QishuiAssetsDir:    os.Getenv("QISHUI_SECURITY_ASSETS_DIR"),
-		QishuiChromiumPath: os.Getenv("QISHUI_CHROMIUM_PATH"),
-		QishuiSigner:       strings.TrimSpace(os.Getenv("QISHUI_SIGNER_URL")),
-		LoudnessURL:        strings.TrimSpace(os.Getenv("LOUDNESS_SERVICE_URL")),
-		AdminUsername:      os.Getenv("ADMIN_USERNAME"),
-		AdminPassword:      os.Getenv("ADMIN_PASSWORD"),
+		CookieKeyFile:  os.Getenv("METING_COOKIE_KEY_FILE"),
+		CookieKeyValue: os.Getenv("METING_COOKIE_ENCRYPTION_KEY"),
+		QishuiSigner:   strings.TrimSpace(os.Getenv("QISHUI_SIGNER_URL")),
+		LoudnessURL:    strings.TrimSpace(os.Getenv("LOUDNESS_SERVICE_URL")),
+		AdminUsername:  os.Getenv("ADMIN_USERNAME"),
+		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
 	}
 	if value := strings.TrimSpace(os.Getenv("ADMIN_CLIENT_IP_HEADER")); value != "" {
 		if !validHeaderName(value) {

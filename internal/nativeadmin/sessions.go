@@ -12,7 +12,6 @@ import (
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/kugou"
 	"github.com/nova1751/openmusic-meting-api-go/internal/netease"
-	"github.com/nova1751/openmusic-meting-api-go/internal/qishui"
 	"github.com/nova1751/openmusic-meting-api-go/internal/tencent"
 )
 
@@ -34,36 +33,23 @@ type session struct {
 	expires  time.Time
 
 	// mu guards the interactive login state below.
-	mu              sync.Mutex
-	qr              *netease.QRSession
-	kugouQR         *kugou.QRSession
-	qqQR            *tencent.QRSession
-	qishuiQR        *qishui.QRSession
-	qishuiVerifyKey string
-	qrSaved         bool
-	qqWindow        *tencent.VerificationWindow
-	qqWindowID      string
-	pendingTOTP     string
-	totpAttempts    int
+	mu           sync.Mutex
+	qr           *netease.QRSession
+	kugouQR      *kugou.QRSession
+	qqQR         *tencent.QRSession
+	qrSaved      bool
+	pendingTOTP  string
+	totpAttempts int
 }
 
-// close releases browser windows and QR sessions.
+// close releases pending QR sessions.
 func (s *session) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.clearQR()
-	if s.qqWindow != nil {
-		s.qqWindow.Close()
-		s.qqWindow = nil
-	}
 }
 
 func (s *session) clearQR() {
-	s.qishuiVerifyKey = ""
-	if s.qishuiQR != nil {
-		s.qishuiQR.Close()
-		s.qishuiQR = nil
-	}
 	if s.qqQR != nil {
 		s.qqQR.Close()
 		s.qqQR = nil
@@ -218,17 +204,4 @@ func (st *sessionStore) replace(w http.ResponseWriter, oldUsername, newUsername,
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: token, Path: "/admin", MaxAge: int(sessionLifetime.Seconds()),
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	return next, nil
-}
-
-func (st *sessionStore) all() []*session {
-	st.mu.RLock()
-	defer st.mu.RUnlock()
-	now := time.Now()
-	list := make([]*session, 0, len(st.byKey))
-	for _, s := range st.byKey {
-		if now.Before(s.expires) {
-			list = append(list, s)
-		}
-	}
-	return list
 }

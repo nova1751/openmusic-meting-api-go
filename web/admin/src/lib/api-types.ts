@@ -136,20 +136,15 @@ export interface ValidateAccountResponse {
   profile: AccountProfile | null;
 }
 /**
- * TencentChallenge is a QQ Music account waiting for the official
- * verification page to be completed.
+ * TencentChallenge is a QQ Music account waiting for verification or fresh login.
  */
 export interface TencentChallenge {
   accountId: string;
   nickname: string;
   note: string;
   songmid: string;
+  url: string;
   expiresAt: number /* int64 */;
-}
-export interface PointerEvent {
-  type: string;
-  x: number /* float64 */;
-  y: number /* float64 */;
 }
 export interface RetryPlayResponse {
   passed: boolean;
@@ -162,14 +157,9 @@ export const QRStatusScanned = "scanned";
 export const QRStatusConfirmed = "confirmed";
 export const QRStatusExpired = "expired";
 export const QRStatusError = "error";
-export const QRStatusSecondVerify = "second_verify";
-export type QRStatus = typeof QRStatusWaiting | typeof QRStatusScanned | typeof QRStatusConfirmed | typeof QRStatusExpired | typeof QRStatusError | typeof QRStatusSecondVerify;
+export type QRStatus = typeof QRStatusWaiting | typeof QRStatusScanned | typeof QRStatusConfirmed | typeof QRStatusExpired | typeof QRStatusError;
 export interface QRPollResponse {
   status: QRStatus;
-  /**
-   * VerifyKey is set with second_verify; it opens the Qishui sandbox page.
-   */
-  verifyKey?: string;
 }
 export interface Token {
   id: string;
