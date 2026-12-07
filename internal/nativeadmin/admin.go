@@ -57,6 +57,7 @@ type Admin struct {
 	backupMu      sync.Mutex
 	backups       chan struct{}
 	monitor       monitorState
+	siteGateway   SiteGatewayRuntime
 }
 
 func New(opts Options) (*Admin, error) {
@@ -187,6 +188,9 @@ func (a *Admin) routes() {
 
 	a.handle("GET /admin/api/settings", adminOnly, a.getSettings)
 	a.handle("PATCH /admin/api/settings", adminOnly, a.updateSettings)
+	a.handle("GET /admin/api/site-gateway", adminOnly, a.getSiteGateway)
+	a.handle("PUT /admin/api/site-gateway", adminOnly, a.updateSiteGateway)
+	a.handle("DELETE /admin/api/site-gateway", adminOnly, a.resetSiteGateway)
 	a.handle("GET /admin/api/backups", adminOnly, a.getBackupStatus)
 	a.handle("POST /admin/api/backups", adminOnly, a.triggerBackup)
 

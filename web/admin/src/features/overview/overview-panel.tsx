@@ -28,7 +28,7 @@ import { PLATFORMS } from '@/lib/types'
 import { formatTime } from '@/lib/utils'
 import { MONITOR_EVENTS, monitorEventDetail } from '@/features/monitor/event-meta'
 
-export type NavSection = 'overview' | 'accounts' | 'tokens' | 'monitor' | 'users' | 'settings' | 'security'
+export type NavSection = 'overview' | 'accounts' | 'tokens' | 'site-gateway' | 'monitor' | 'users' | 'settings' | 'security'
 
 interface OverviewPanelProps {
   onNavigate: (section: NavSection) => void

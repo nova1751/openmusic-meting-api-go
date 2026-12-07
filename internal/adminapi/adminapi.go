@@ -301,6 +301,52 @@ type BackupStatus struct {
 	KeyInDir bool   `json:"keyInDir"`
 }
 
+// Site gateway
+
+type SiteGatewayCollection struct {
+	Server  string `json:"server" tstype:"'netease' | 'tencent'"`
+	Type    string `json:"type" tstype:"'playlist' | 'album'"`
+	ID      string `json:"id"`
+	Quality string `json:"quality,omitempty"`
+}
+
+type SiteGatewayRateLimit struct {
+	RequestsPerMinute int  `json:"requestsPerMinute"`
+	Burst             int  `json:"burst"`
+	Disabled          bool `json:"disabled"`
+}
+
+type SiteGatewayConfig struct {
+	PublicBase      string                  `json:"publicBase"`
+	Origins         []string                `json:"origins"`
+	Collections     []SiteGatewayCollection `json:"collections"`
+	DefaultQuality  string                  `json:"defaultQuality"`
+	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
+	ClientIPHeader  string                  `json:"clientIPHeader"`
+	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
+}
+
+type SiteGatewayState struct {
+	Listening             bool               `json:"listening"`
+	ListenAddr            string             `json:"listenAddr"`
+	RequireSecret         bool               `json:"requireSecret"`
+	Source                string             `json:"source" tstype:"'database' | 'file' | 'none'"`
+	FileConfigured        bool               `json:"fileConfigured"`
+	PublicBase            string             `json:"publicBase"`
+	ClientIPHeaderFromEnv bool               `json:"clientIPHeaderFromEnv"`
+	DefaultClientIPHeader string             `json:"defaultClientIPHeader"`
+	Config                *SiteGatewayConfig `json:"config" tstype:"SiteGatewayConfig | null,required"`
+}
+
+type UpdateSiteGatewayRequest struct {
+	Origins         []string                `json:"origins"`
+	Collections     []SiteGatewayCollection `json:"collections"`
+	DefaultQuality  string                  `json:"defaultQuality"`
+	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
+	ClientIPHeader  string                  `json:"clientIPHeader"`
+	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
+}
+
 // Overview aggregates the admin dashboard bootstrap payload into one round-trip.
 type OverviewResponse struct {
 	Accounts      []Account          `json:"accounts"`

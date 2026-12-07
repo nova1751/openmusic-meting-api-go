@@ -1,0 +1,298 @@
+package nativeadmin
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
+	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
+	"github.com/nova1751/openmusic-meting-api-go/internal/sitegateway"
+)
+
+// SiteGatewayRuntime connects the native admin UI to the optional live
+// sitegateway listener and startup configuration.
+type SiteGatewayRuntime struct {
+	Reloader              *sitegateway.Reloader
+	ListenAddr            string
+	RequireSecret         bool
+	FileConfig            *sitegateway.Config
+	EnvClientIPHeader     string
+	DefaultClientIPHeader string
+}
+
+// AttachSiteGateway wires the live sitegateway reloader and startup metadata
+// before the HTTP servers start accepting requests.
+func (a *Admin) AttachSiteGateway(rt SiteGatewayRuntime) {
+	a.siteGateway = rt
+}
+
+func (a *Admin) resolveSiteGatewayState(ctx context.Context) (adminapi.SiteGatewayState, error) {
+	rt := a.siteGateway
+	state := adminapi.SiteGatewayState{
+		Listening:             rt.Reloader != nil,
+		ListenAddr:            rt.ListenAddr,
+		RequireSecret:         rt.RequireSecret,
+		Source:                "none",
+		FileConfigured:        rt.FileConfig != nil,
+		PublicBase:            a.origin,
+		ClientIPHeaderFromEnv: rt.EnvClientIPHeader != "",
+		DefaultClientIPHeader: rt.DefaultClientIPHeader,
+	}
+
+	raw, err := a.Store.SiteGatewayConfig(ctx)
+	if err != nil {
+		return adminapi.SiteGatewayState{}, err
+	}
+	var active *sitegateway.Config
+	if raw = strings.TrimSpace(raw); raw != "" {
+		var parsed sitegateway.Config
+		if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+			parsed.PublicBase = a.origin
+			if norm, err := sitegateway.NormalizeConfig(parsed); err == nil {
+				active = &norm
+				state.Source = "database"
+			}
+		}
+	}
+	if active == nil && rt.FileConfig != nil {
+		copied := *rt.FileConfig
+		copied.PublicBase = a.origin
+		active = &copied
+		state.Source = "file"
+	}
+	if active != nil {
+		dto := siteGatewayConfigToDTO(*active)
+		if rt.EnvClientIPHeader != "" {
+			dto.ClientIPHeader = rt.EnvClientIPHeader
+		}
+		state.Config = &dto
+	}
+	return state, nil
+}
+
+func siteGatewayConfigToDTO(cfg sitegateway.Config) adminapi.SiteGatewayConfig {
+	collections := make([]adminapi.SiteGatewayCollection, len(cfg.Collections))
+	for i, c := range cfg.Collections {
+		collections[i] = adminapi.SiteGatewayCollection{
+			Server:  c.Server,
+			Type:    c.Type,
+			ID:      c.ID,
+			Quality: c.Quality,
+		}
+	}
+	origins := cfg.Origins
+	if origins == nil {
+		origins = []string{}
+	}
+	rl := adminapi.SiteGatewayRateLimit{
+		RequestsPerMinute: sitegateway.DefaultRateLimitPerMinute,
+		Burst:             sitegateway.DefaultRateLimitBurst,
+		Disabled:          false,
+	}
+	if cfg.RateLimit != nil {
+		rl.Disabled = cfg.RateLimit.Disabled
+		if cfg.RateLimit.RequestsPerMinute > 0 {
+			rl.RequestsPerMinute = cfg.RateLimit.RequestsPerMinute
+		}
+		if cfg.RateLimit.Burst > 0 {
+			rl.Burst = cfg.RateLimit.Burst
+		}
+	}
+	return adminapi.SiteGatewayConfig{
+		PublicBase:      cfg.PublicBase,
+		Origins:         origins,
+		Collections:     collections,
+		DefaultQuality:  cfg.DefaultQuality,
+		AllowJSONLyrics: cfg.AllowJSONLyrics,
+		ClientIPHeader:  cfg.ClientIPHeader,
+		RateLimit:       rl,
+	}
+}
+
+func (a *Admin) effectiveSiteGatewayConfig(stored sitegateway.Config) sitegateway.Config {
+	effective := stored
+	effective.PublicBase = a.origin
+	if a.siteGateway.EnvClientIPHeader != "" {
+		effective.ClientIPHeader = a.siteGateway.EnvClientIPHeader
+	} else if effective.ClientIPHeader == "" && a.siteGateway.DefaultClientIPHeader != "" {
+		effective.ClientIPHeader = a.siteGateway.DefaultClientIPHeader
+	}
+	return effective
+}
+
+func (a *Admin) getSiteGateway(w http.ResponseWriter, r *http.Request, _ *session) {
+	state, err := a.resolveSiteGatewayState(r.Context())
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *Admin) updateSiteGateway(w http.ResponseWriter, r *http.Request, s *session) {
+	var input adminapi.UpdateSiteGatewayRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "站点网关配置格式无效")
+		return
+	}
+
+	clientIPHeader := strings.TrimSpace(input.ClientIPHeader)
+	if a.siteGateway.EnvClientIPHeader != "" {
+		clientIPHeader = ""
+	}
+	collections := make([]sitegateway.Collection, len(input.Collections))
+	for i, c := range input.Collections {
+		collections[i] = sitegateway.Collection{
+			Server:  c.Server,
+			Type:    c.Type,
+			ID:      c.ID,
+			Quality: c.Quality,
+		}
+	}
+
+	candidate := sitegateway.Config{
+		PublicBase:      a.origin,
+		Origins:         input.Origins,
+		Collections:     collections,
+		DefaultQuality:  input.DefaultQuality,
+		AllowJSONLyrics: input.AllowJSONLyrics,
+		ClientIPHeader:  clientIPHeader,
+		RateLimit: &sitegateway.RateLimitConfig{
+			RequestsPerMinute: input.RateLimit.RequestsPerMinute,
+			Burst:             input.RateLimit.Burst,
+			Disabled:          input.RateLimit.Disabled,
+		},
+	}
+
+	if msg := validateSiteGatewayInput(candidate); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	norm, err := sitegateway.NormalizeConfig(candidate)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "站点网关配置不合法，请检查来源域名、歌单列表、音质与限流参数")
+		return
+	}
+	effective := a.effectiveSiteGatewayConfig(norm)
+	if _, err := sitegateway.NormalizeConfig(effective); err != nil {
+		writeError(w, http.StatusBadRequest, "站点网关运行时配置不合法")
+		return
+	}
+
+	raw, err := json.Marshal(norm)
+	if err != nil {
+		a.internalError(w, r, err)
+		return
+	}
+	if err := a.Store.SetSiteGatewayConfig(r.Context(), string(raw)); a.storeError(w, r, err, "") {
+		return
+	}
+
+	if a.siteGateway.Reloader != nil {
+		if _, err := a.siteGateway.Reloader.Apply(effective); err != nil {
+			a.internalError(w, r, err)
+			return
+		}
+	}
+	a.Logger.Info("site gateway configuration updated",
+		"user", s.username,
+		"origins", len(norm.Origins),
+		"collections", len(norm.Collections),
+		"defaultQuality", norm.DefaultQuality,
+		"allowJSONLyrics", norm.AllowJSONLyrics,
+		"reloaded", a.siteGateway.Reloader != nil,
+	)
+	state, err := a.resolveSiteGatewayState(r.Context())
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *Admin) resetSiteGateway(w http.ResponseWriter, r *http.Request, s *session) {
+	if err := a.Store.SetSiteGatewayConfig(r.Context(), ""); a.storeError(w, r, err, "") {
+		return
+	}
+
+	if a.siteGateway.Reloader != nil {
+		if a.siteGateway.FileConfig != nil {
+			effective := a.effectiveSiteGatewayConfig(*a.siteGateway.FileConfig)
+			if _, err := a.siteGateway.Reloader.Apply(effective); err != nil {
+				a.internalError(w, r, err)
+				return
+			}
+		} else {
+			a.siteGateway.Reloader.Clear()
+		}
+	}
+	a.Logger.Info("site gateway configuration reset",
+		"user", s.username,
+		"fallbackToFile", a.siteGateway.FileConfig != nil,
+		"reloaded", a.siteGateway.Reloader != nil,
+	)
+	state, err := a.resolveSiteGatewayState(r.Context())
+	if a.storeError(w, r, err, "") {
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func validateSiteGatewayInput(cfg sitegateway.Config) string {
+	if len(cfg.Origins) == 0 {
+		return "请至少配置一个允许访问的 HTTPS 来源域名"
+	}
+	if len(cfg.Origins) > sitegateway.MaxOrigins {
+		return "允许的来源域名数量不能超过 64 个"
+	}
+	for _, raw := range cfg.Origins {
+		if _, ok := canonicalOrigin(strings.TrimSpace(raw)); !ok {
+			return "来源域名必须是完整的 HTTPS 地址，且不能包含路径或参数（如 https://blog.example.com）"
+		}
+	}
+	if len(cfg.Collections) == 0 {
+		return "请至少配置一个白名单歌单或专辑"
+	}
+	if len(cfg.Collections) > sitegateway.MaxCollections {
+		return "白名单歌单或专辑数量不能超过 32 个"
+	}
+	if cfg.ClientIPHeader != "" && !providerhttp.ValidHeaderName(cfg.ClientIPHeader) {
+		return "真实 IP 请求头名称不合法（示例：X-Real-IP 或 X-Forwarded-For）"
+	}
+	if cfg.RateLimit != nil {
+		if cfg.RateLimit.RequestsPerMinute < 0 || cfg.RateLimit.RequestsPerMinute > sitegateway.MaxRateLimitSetting ||
+			cfg.RateLimit.Burst < 0 || cfg.RateLimit.Burst > sitegateway.MaxRateLimitSetting {
+			return "限流参数超出允许范围（0 至 100000）"
+		}
+	}
+	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
+	seen := make(map[string]bool, len(cfg.Collections))
+	for _, c := range cfg.Collections {
+		server := strings.ToLower(strings.TrimSpace(c.Server))
+		kind := strings.ToLower(strings.TrimSpace(c.Type))
+		id := strings.TrimSpace(c.ID)
+		quality := strings.ToLower(strings.TrimSpace(c.Quality))
+		if server != "netease" && server != "tencent" {
+			return "站点网关目前仅支持网易云音乐（netease）与 QQ 音乐（tencent）"
+		}
+		if kind != "playlist" && !(server == "netease" && kind == "album") {
+			return "QQ 音乐仅支持歌单（playlist），网易云音乐支持歌单（playlist）与专辑（album）"
+		}
+		if id == "" || len(id) > 256 {
+			return "歌单或专辑 ID 不能为空，且不能超过 256 个字符"
+		}
+		key := server + ":" + kind + ":" + id
+		if seen[key] {
+			return "白名单中存在重复的歌单或专辑条目：" + id
+		}
+		seen[key] = true
+		if quality != "" && !music.ValidQuality(server, quality) {
+			return "存在该平台不支持的单曲音质覆盖：" + quality
+		}
+		if defaultQuality != "" && !music.ValidQuality(server, defaultQuality) {
+			return "全局默认音质「" + defaultQuality + "」与白名单中的平台不兼容（跨平台建议使用 standard、exhigh 或 lossless）"
+		}
+	}
+	return ""
+}

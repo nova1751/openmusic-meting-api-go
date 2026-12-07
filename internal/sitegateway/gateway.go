@@ -153,51 +153,106 @@ func canonicalHTTPSOrigin(raw string, allowRootSlash bool) (*url.URL, string, er
 	return canonical, canonical.String(), nil
 }
 
-func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, error) {
+const (
+	DefaultRateLimitPerMinute = defaultRatePerMinute
+	DefaultRateLimitBurst     = defaultRateBurst
+	MaxRateLimitSetting       = maxRateLimitSetting
+	MaxOrigins                = 64
+	MaxCollections            = 32
+)
+
+// NormalizeConfig validates cfg and returns a canonical copy safe to persist
+// or pass to New.
+func NormalizeConfig(cfg Config) (Config, error) {
 	base, _, err := canonicalHTTPSOrigin(cfg.PublicBase, true)
 	if err != nil {
-		return nil, errors.New("invalid site gateway public base")
+		return Config{}, errors.New("invalid site gateway public base")
 	}
-	if upstream == nil || len(token) < 32 ||
-		len(cfg.Origins) == 0 || len(cfg.Collections) == 0 || len(cfg.Collections) > 32 {
+	if len(cfg.Origins) == 0 || len(cfg.Origins) > MaxOrigins ||
+		len(cfg.Collections) == 0 || len(cfg.Collections) > MaxCollections {
+		return Config{}, errors.New("incomplete site gateway configuration")
+	}
+	clientIPHeader := strings.TrimSpace(cfg.ClientIPHeader)
+	if clientIPHeader != "" {
+		if !providerhttp.ValidHeaderName(clientIPHeader) {
+			return Config{}, errors.New("invalid site gateway clientIPHeader")
+		}
+		clientIPHeader = http.CanonicalHeaderKey(clientIPHeader)
+	}
+	var rateLimit *RateLimitConfig
+	if cfg.RateLimit != nil {
+		if cfg.RateLimit.RequestsPerMinute < 0 || cfg.RateLimit.RequestsPerMinute > maxRateLimitSetting ||
+			cfg.RateLimit.Burst < 0 || cfg.RateLimit.Burst > maxRateLimitSetting {
+			return Config{}, errors.New("invalid site gateway rateLimit configuration")
+		}
+		rl := *cfg.RateLimit
+		rateLimit = &rl
+	}
+	origins := make([]string, 0, len(cfg.Origins))
+	seenOrigins := make(map[string]bool, len(cfg.Origins))
+	for _, origin := range cfg.Origins {
+		_, canonical, err := canonicalHTTPSOrigin(origin, false)
+		if err != nil {
+			return Config{}, errors.New("invalid site gateway origin")
+		}
+		if !seenOrigins[canonical] {
+			seenOrigins[canonical] = true
+			origins = append(origins, canonical)
+		}
+	}
+	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
+	collections := make([]Collection, len(cfg.Collections))
+	seenCollections := make(map[string]bool, len(cfg.Collections))
+	for i, c := range cfg.Collections {
+		c.Server = strings.ToLower(strings.TrimSpace(c.Server))
+		c.Type = strings.ToLower(strings.TrimSpace(c.Type))
+		c.ID = strings.TrimSpace(c.ID)
+		c.Quality = strings.ToLower(strings.TrimSpace(c.Quality))
+		key := collectionKey(c)
+		if (c.Server != "netease" && c.Server != "tencent") ||
+			(c.Type != "playlist" && !(c.Server == "netease" && c.Type == "album")) ||
+			c.ID == "" || len(c.ID) > 256 || seenCollections[key] {
+			return Config{}, errors.New("invalid site gateway collection")
+		}
+		if c.Quality != "" && !music.ValidQuality(c.Server, c.Quality) {
+			return Config{}, errors.New("invalid site gateway collection quality")
+		}
+		if defaultQuality != "" && !music.ValidQuality(c.Server, defaultQuality) {
+			return Config{}, errors.New("invalid site gateway defaultQuality")
+		}
+		seenCollections[key] = true
+		collections[i] = c
+	}
+	return Config{
+		PublicBase:      base.String(),
+		Origins:         origins,
+		Collections:     collections,
+		DefaultQuality:  defaultQuality,
+		AllowJSONLyrics: cfg.AllowJSONLyrics,
+		ClientIPHeader:  clientIPHeader,
+		RateLimit:       rateLimit,
+	}, nil
+}
+
+func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, error) {
+	if upstream == nil || len(token) < 32 {
 		return nil, errors.New("incomplete site gateway configuration")
 	}
 	if secret != "" && len(secret) < 32 {
 		return nil, errors.New("MUSIC_ORIGIN_SECRET must be empty or at least 32 characters")
 	}
-	clientIPHeader := strings.TrimSpace(cfg.ClientIPHeader)
-	if clientIPHeader != "" {
-		if !providerhttp.ValidHeaderName(clientIPHeader) {
-			return nil, errors.New("invalid site gateway clientIPHeader")
-		}
-		clientIPHeader = http.CanonicalHeaderKey(clientIPHeader)
+	norm, err := NormalizeConfig(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.RateLimit != nil {
-		if cfg.RateLimit.RequestsPerMinute < 0 || cfg.RateLimit.RequestsPerMinute > maxRateLimitSetting ||
-			cfg.RateLimit.Burst < 0 || cfg.RateLimit.Burst > maxRateLimitSetting {
-			return nil, errors.New("invalid site gateway rateLimit configuration")
-		}
+	base, _, err := canonicalHTTPSOrigin(norm.PublicBase, true)
+	if err != nil {
+		return nil, errors.New("invalid site gateway public base")
 	}
-	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
-	collections := make([]Collection, len(cfg.Collections))
-	byKey := make(map[string]Collection, len(cfg.Collections))
+	byKey := make(map[string]Collection, len(norm.Collections))
 	byServer := make(map[string][]Collection, 2)
-	for i, c := range cfg.Collections {
-		c.Quality = strings.ToLower(strings.TrimSpace(c.Quality))
-		key := collectionKey(c)
-		if (c.Server != "netease" && c.Server != "tencent") ||
-			(c.Type != "playlist" && !(c.Server == "netease" && c.Type == "album")) ||
-			c.ID == "" || len(c.ID) > 256 || byKey[key].ID != "" {
-			return nil, errors.New("invalid site gateway collection")
-		}
-		if c.Quality != "" && !music.ValidQuality(c.Server, c.Quality) {
-			return nil, errors.New("invalid site gateway collection quality")
-		}
-		if defaultQuality != "" && !music.ValidQuality(c.Server, defaultQuality) {
-			return nil, errors.New("invalid site gateway defaultQuality")
-		}
-		collections[i] = c
-		byKey[key] = c
+	for _, c := range norm.Collections {
+		byKey[collectionKey(c)] = c
 		byServer[c.Server] = append(byServer[c.Server], c)
 	}
 	g := &Gateway{
@@ -205,13 +260,13 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 		token:               token,
 		requireSecret:       secret != "",
 		base:                base,
-		origins:             make(map[string]bool, len(cfg.Origins)),
-		collections:         collections,
+		origins:             make(map[string]bool, len(norm.Origins)),
+		collections:         norm.Collections,
 		collectionByKey:     byKey,
 		collectionsByServer: byServer,
-		defaultQuality:      defaultQuality,
-		allowJSONLyrics:     cfg.AllowJSONLyrics,
-		clientIPHeader:      clientIPHeader,
+		defaultQuality:      norm.DefaultQuality,
+		allowJSONLyrics:     norm.AllowJSONLyrics,
+		clientIPHeader:      norm.ClientIPHeader,
 		now:                 time.Now,
 		collectionFreshTTL:  defaultCollectionFreshTTL,
 		collectionStaleTTL:  defaultCollectionStaleTTL,
@@ -227,20 +282,16 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 	if g.requireSecret {
 		g.secret = sha256.Sum256([]byte(secret))
 	}
-	if cfg.RateLimit == nil || !cfg.RateLimit.Disabled {
+	if norm.RateLimit == nil || !norm.RateLimit.Disabled {
 		rpm, burst := 0, 0
-		if cfg.RateLimit != nil {
-			rpm, burst = cfg.RateLimit.RequestsPerMinute, cfg.RateLimit.Burst
+		if norm.RateLimit != nil {
+			rpm, burst = norm.RateLimit.RequestsPerMinute, norm.RateLimit.Burst
 		}
 		g.limiter = newRateLimiter(rpm, burst, nowFn)
 		g.limitPerMinStr = strconv.Itoa(g.limiter.limitPerMin)
 	}
-	for _, origin := range cfg.Origins {
-		_, canonical, err := canonicalHTTPSOrigin(origin, false)
-		if err != nil {
-			return nil, errors.New("invalid site gateway origin")
-		}
-		g.origins[canonical] = true
+	for _, origin := range norm.Origins {
+		g.origins[origin] = true
 	}
 	return g, nil
 }

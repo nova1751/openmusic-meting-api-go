@@ -252,6 +252,45 @@ export interface BackupStatus {
   latestAt: number | null;
   keyInDir: boolean;
 }
+export interface SiteGatewayCollection {
+  server: 'netease' | 'tencent';
+  type: 'playlist' | 'album';
+  id: string;
+  quality?: string;
+}
+export interface SiteGatewayRateLimit {
+  requestsPerMinute: number /* int */;
+  burst: number /* int */;
+  disabled: boolean;
+}
+export interface SiteGatewayConfig {
+  publicBase: string;
+  origins: string[];
+  collections: SiteGatewayCollection[];
+  defaultQuality: string;
+  allowJSONLyrics: boolean;
+  clientIPHeader: string;
+  rateLimit: SiteGatewayRateLimit;
+}
+export interface SiteGatewayState {
+  listening: boolean;
+  listenAddr: string;
+  requireSecret: boolean;
+  source: 'database' | 'file' | 'none';
+  fileConfigured: boolean;
+  publicBase: string;
+  clientIPHeaderFromEnv: boolean;
+  defaultClientIPHeader: string;
+  config: SiteGatewayConfig | null;
+}
+export interface UpdateSiteGatewayRequest {
+  origins: string[];
+  collections: SiteGatewayCollection[];
+  defaultQuality: string;
+  allowJSONLyrics: boolean;
+  clientIPHeader: string;
+  rateLimit: SiteGatewayRateLimit;
+}
 /**
  * Overview aggregates the admin dashboard bootstrap payload into one round-trip.
  */

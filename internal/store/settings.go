@@ -147,3 +147,24 @@ func writeSettings(ctx context.Context, tx *sql.Tx, key []byte, v Settings) erro
 		storedHeaders, v.WebhookBodyTemplate)
 	return err
 }
+
+// SiteGatewayConfig returns the admin-managed site gateway JSON, or empty when
+// the gateway falls back to METING_SITE_GATEWAY_CONFIG.
+func (s *Store) SiteGatewayConfig(ctx context.Context) (string, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, "SELECT config FROM site_gateway WHERE id = 1").Scan(&raw)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return raw, err
+}
+
+// SetSiteGatewayConfig persists the canonical site gateway JSON (or empty to
+// clear the database override).
+func (s *Store) SetSiteGatewayConfig(ctx context.Context, raw string) error {
+	_, err := s.db.ExecContext(ctx,
+		"INSERT INTO site_gateway (id, config) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET config = excluded.config",
+		raw,
+	)
+	return err
+}

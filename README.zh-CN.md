@@ -123,8 +123,8 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 | `NETEASE_ACCOUNTS_FILE` | 未设置 | 账号文件模式的网易云账号 |
 | `TENCENT_ACCOUNTS_FILE`、`KUGOU_ACCOUNTS_FILE`、`QISHUI_ACCOUNTS_FILE` | 未设置 | 其他平台的账号文件 |
 | `QISHUI_SIGNER_URL`、`LOUDNESS_SERVICE_URL` | 未设置 | 外置服务的后备地址；后台保存的值优先。直连 `/api?type=url` 客户端可附加 `&loudness=0` 跳过响度探测 |
-| `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关 JSON 配置文件（见 [部署模板](./deploy) 与 [部署指南](./docs/DEPLOYMENT.zh-CN.md)） |
-| `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | 网站网关监听地址；只允许回环地址 |
+| `METING_SITE_GATEWAY_CONFIG` | 未设置 | 可选的网站网关兜底 JSON 配置文件；在管理后台「站点网关」保存后优先使用数据库配置并免重启热生效 |
+| `METING_SITE_GATEWAY_ADDR` | `127.0.0.1:3358` | 网站网关监听地址（只允许回环地址）；显式设置后即使无配置文件也会开启监听，便于直接在后台 GUI 完成配置 |
 | `MUSIC_ORIGIN_SECRET` | 未设置 | 网站网关与 Cloudflare Worker 等边缘代理的共享密钥（至少 32 字节）；单机 VPS 反代直连模式留空即可 |
 | `SITE_GATEWAY_CLIENT_IP_HEADER` | 默认沿用 `ADMIN_CLIENT_IP_HEADER` | 反向代理传递客户端 IP 的请求头（如 `X-Real-IP`、`X-Forwarded-For`、`CF-Connecting-IP`），用于网站网关按 IP 限流 |
 | `PUBLIC_BASE_URL` | 当前请求的协议和主机 | 生成资源链接时使用的公开基址，可包含子路径。 |
@@ -149,7 +149,7 @@ QQ、酷狗、汽水使用同样的格式，分别由 `TENCENT_ACCOUNTS_FILE`、
 
 管理后台默认位于 `/admin`，可在后台设置中修改路径。后台使用同源 HttpOnly 会话和 CSRF 防护，应部署在 TLS 反向代理之后，代理的公开源站须与 `PUBLIC_BASE_URL` 一致，不要直接暴露回环监听端口。登录失败只会对猜错的客户端锁定该用户名，猜测大量用户名的客户端本身也会被锁定。请把 `ADMIN_CLIENT_IP_HEADER` 设为代理写入客户端地址的那一个请求头：nginx 配置 `proxy_set_header X-Real-IP $remote_addr` 时用 `X-Real-IP`；Caddy 或 nginx 使用 `$proxy_add_x_forwarded_for` 时用 `X-Forwarded-For`（取最右侧一项）。只信任这一个请求头，因为代理会原样转发客户端自带的其他请求头。未设置时所有访客共用代理的地址，锁定会作用于所有人。QQ 续期需要已保存的设备档案和续期凭据。服务端不运行无头 Chromium：网易云、QQ 与酷狗均支持纯 Go 扫码登录，汽水账号添加与 QQ 交互验证则在后台引导管理员在本机 Chrome 中完成。
 
-网站网关仅放行配置中的歌单、专辑和对应媒体 ID，严格校验 HTTPS `Origin`，内置按 IP 限流与 2 分钟音频直链短缓存；同时支持单机 VPS 直连 Nginx/Caddy（无需 `MUSIC_ORIGIN_SECRET`）或接入 Cloudflare Worker 边缘代理（配置 `MUSIC_ORIGIN_SECRET` 校验 `X-Music-Origin-Key`）。完整接入方式见 [部署与轻量浏览器客户端接入指南](./docs/DEPLOYMENT.zh-CN.md) 与 [deploy/](./deploy)。
+网站网关仅放行配置中的歌单、专辑和对应媒体 ID，严格校验 HTTPS `Origin`，内置按 IP 限流与 2 分钟音频直链短缓存；歌单白名单、单歌单音质限制、来源域名、逐字歌词与限流参数均可直接在 `/admin` 后台「站点网关」页面可视化修改并免重启热生效（`METING_SITE_GATEWAY_CONFIG` 可作为兜底文件配置）。同时支持单机 VPS 直连 Nginx/Caddy（无需 `MUSIC_ORIGIN_SECRET`）或接入 Cloudflare Worker 边缘代理（配置 `MUSIC_ORIGIN_SECRET` 校验 `X-Music-Origin-Key`）。完整接入方式见 [部署与轻量浏览器客户端接入指南](./docs/DEPLOYMENT.zh-CN.md) 与 [deploy/](./deploy)。
 
 ## 从 v0.3.x 升级
 

@@ -129,7 +129,7 @@ export const api = {
   post: <T = void>(path: string, body?: unknown, options?: RequestOptions) => request<T>('POST', path, body, options),
   put: <T = void>(path: string, body?: unknown, options?: RequestOptions) => request<T>('PUT', path, body, options),
   patch: <T>(path: string, body: unknown, options?: RequestOptions) => request<T>('PATCH', path, body, options),
-  delete: (path: string, options?: RequestOptions) => request<void>('DELETE', path, undefined, options),
+  delete: <T = void>(path: string, options?: RequestOptions) => request<T>('DELETE', path, undefined, options),
 }
 
 /** Encodes a server-supplied identifier as one path segment. */

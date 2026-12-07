@@ -141,4 +141,15 @@ func TestLoadSiteGatewayDefaults(t *testing.T) {
 	if gotAdminFallback.ClientIPHeader != "X-Real-Ip" {
 		t.Fatalf("expected AdminClientIPHeader fallback, got %q", gotAdminFallback.ClientIPHeader)
 	}
+
+	stored, err := parseStoredSiteGateway(`{"origins":["https://blog.example"],"collections":[{"server":"netease","type":"playlist","id":"9"}]}`, config.Config{
+		PublicBase:          base,
+		AdminClientIPHeader: "X-Real-Ip",
+	})
+	if err != nil {
+		t.Fatalf("parseStoredSiteGateway: %v", err)
+	}
+	if stored.PublicBase != "https://music.example" || stored.ClientIPHeader != "X-Real-Ip" || len(stored.Collections) != 1 {
+		t.Fatalf("unexpected stored config: %+v", stored)
+	}
 }

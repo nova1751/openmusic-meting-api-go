@@ -243,6 +243,15 @@ func TestSettingsAndEvents(t *testing.T) {
 	if _, err := s.UpdateSettings(ctx, func(v *Settings) error { v.MonitorInterval = 2; return nil }); err == nil {
 		t.Fatal("constraint did not reject an interval below 5 minutes")
 	}
+	if err := s.SetSiteGatewayConfig(ctx, "{invalid"); err == nil {
+		t.Fatal("constraint did not reject invalid site_gateway JSON")
+	}
+	if err := s.SetSiteGatewayConfig(ctx, `{"origins":["https://blog.example"]}`); err != nil {
+		t.Fatalf("SetSiteGatewayConfig: %v", err)
+	}
+	if got, err := s.SiteGatewayConfig(ctx); err != nil || got != `{"origins":["https://blog.example"]}` {
+		t.Fatalf("SiteGatewayConfig = %q %v", got, err)
+	}
 	updated, err := s.UpdateSettings(ctx, func(v *Settings) error {
 		v.WebhookHeaders = map[string]string{"X-Key": "1"}
 		v.OpenMusicAuth = false

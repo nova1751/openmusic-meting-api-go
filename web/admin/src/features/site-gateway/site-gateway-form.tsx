@@ -1,0 +1,410 @@
+import { zodResolver } from '@hookform/resolvers/zod'
+import { CopyIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react'
+import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
+import { toast } from 'sonner'
+import { FormField } from '@/components/form-field'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Spinner } from '@/components/ui/spinner'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { useApiMutation } from '@/hooks/use-api-mutation'
+import { useConfirm } from '@/hooks/use-confirm'
+import { api } from '@/lib/api'
+import type { SiteGatewayState, UpdateSiteGatewayRequest } from '@/lib/api-types'
+import { keys } from '@/lib/queries'
+import {
+  collectionQualityOptions,
+  DEFAULT_BURST,
+  DEFAULT_QUALITY_SENTINEL,
+  DEFAULT_RPM,
+  formValuesToRequest,
+  GLOBAL_QUALITY_OPTIONS,
+  isQualityValidForServer,
+  MAX_COLLECTIONS,
+  siteGatewaySchema,
+  stateToFormValues,
+  type GatewayCollectionType,
+  type GatewayServer,
+  type SiteGatewayFormValues,
+} from './schemas'
+
+function toSelectValue(value: string): string {
+  return value ? value : DEFAULT_QUALITY_SENTINEL
+}
+
+function fromSelectValue(value: string): string {
+  return value === DEFAULT_QUALITY_SENTINEL ? '' : value
+}
+
+export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
+  const confirm = useConfirm()
+  const form = useForm<SiteGatewayFormValues>({
+    resolver: zodResolver(siteGatewaySchema),
+    values: stateToFormValues(state),
+    resetOptions: { keepDirtyValues: true },
+  })
+  const { fields, append, remove } = useFieldArray({
+    control: form.control,
+    name: 'collections',
+  })
+  const rateLimitEnabled = useWatch({ control: form.control, name: 'rateLimitEnabled' })
+  const watchedCollections = useWatch({ control: form.control, name: 'collections' })
+
+  const save = useApiMutation({
+    mutationFn: (body: UpdateSiteGatewayRequest) => api.put<SiteGatewayState>('/site-gateway', body),
+    invalidate: [keys.siteGateway],
+    success: result => (result.listening ? '站点网关配置已保存并热生效' : '站点网关配置已保存'),
+    onSuccess: result => {
+      form.reset(stateToFormValues(result))
+    },
+  })
+
+  const resetToFile = useApiMutation({
+    mutationFn: () => api.delete<SiteGatewayState>('/site-gateway'),
+    invalidate: [keys.siteGateway],
+    success: result => (result.source === 'file' ? '已恢复为服务器配置文件并热生效' : '已清空后台保存的网关配置'),
+    onSuccess: result => {
+      form.reset(stateToFormValues(result))
+    },
+  })
+
+  function handleSave(values: SiteGatewayFormValues) {
+    save.mutate(formValuesToRequest(values, state.clientIPHeaderFromEnv))
+  }
+
+  async function handleReset() {
+    const title = state.fileConfigured ? '恢复为配置文件？' : '清空站点网关配置？'
+    const description = state.fileConfigured
+      ? '将清除数据库中的后台配置并立即热切换回服务器上的 METING_SITE_GATEWAY_CONFIG 文件配置。'
+      : '将清除数据库中的站点网关配置；清空后网关将返回 503，直到重新保存有效配置。'
+    const ok = await confirm({ title, description, action: state.fileConfigured ? '恢复文件配置' : '清空配置' })
+    if (ok) resetToFile.mutate(undefined)
+  }
+
+  async function copyCollectionUrl(index: number) {
+    const item = form.getValues(`collections.${index}`)
+    const id = item.id.trim()
+    if (!id) {
+      toast.error('请先填写歌单或专辑 ID')
+      return
+    }
+    const url = `${state.publicBase}/api?server=${encodeURIComponent(item.server)}&type=${encodeURIComponent(item.type)}&id=${encodeURIComponent(id)}`
+    try {
+      await navigator.clipboard.writeText(url)
+      toast.success('已复制公开歌单调用地址')
+    } catch {
+      toast.error('复制失败，请手动复制地址')
+    }
+  }
+
+  const rootCollectionError = form.formState.errors.collections?.root?.message ?? form.formState.errors.collections?.message
+  const canSubmit = form.formState.isDirty || state.source !== 'database'
+
+  return (
+    <form onSubmit={form.handleSubmit(handleSave)} noValidate className="flex flex-col gap-6">
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>歌单白名单与音质控制</CardTitle>
+          <CardDescription>
+            只放行此处登记的歌单 / 专辑及其内部曲目的音频、封面与歌词；可单独为某个歌单指定最高音质。
+          </CardDescription>
+          <CardAction>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={fields.length >= MAX_COLLECTIONS}
+              onClick={() => append({ server: 'netease', type: 'playlist', id: '', quality: '' })}
+            >
+              <PlusIcon />
+              添加条目（{fields.length}/{MAX_COLLECTIONS}）
+            </Button>
+          </CardAction>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <div className="grid gap-4 md:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="defaultQuality"
+                label="全局默认音质"
+                description="未单独指定音质的歌单统一使用此档位；博客快速起播推荐使用「标准（128k）」"
+              >
+                {field => (
+                  <Select value={toSelectValue(field.value)} onValueChange={v => field.onChange(fromSelectValue(v))}>
+                    <SelectTrigger id={field.id} className="w-full">
+                      <SelectValue placeholder="选择全局默认音质" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GLOBAL_QUALITY_OPTIONS.map(opt => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </FormField>
+
+              <FormField
+                control={form.control}
+                name="allowJSONLyrics"
+                label="允许 JSON 逐字歌词"
+                description="开启后允许匿名请求 type=lrc&format=json；普通 APlayer 仅需 LRC 文本时建议保持关闭"
+                orientation="horizontal"
+              >
+                {field => <Switch id={field.id} checked={field.value} onCheckedChange={field.onChange} />}
+              </FormField>
+            </div>
+
+            <FieldSeparator />
+
+            <div className="flex flex-col gap-3">
+              {fields.map((row, index) => {
+                const server = (watchedCollections?.[index]?.server ?? row.server) as GatewayServer
+                const qualityOptions = collectionQualityOptions(server)
+                const idError = form.formState.errors.collections?.[index]?.id?.message
+                const typeError = form.formState.errors.collections?.[index]?.type?.message
+                const qualityError = form.formState.errors.collections?.[index]?.quality?.message
+                const rowError = idError || typeError || qualityError
+
+                return (
+                  <div key={row.id} className="bg-muted/30 flex flex-col gap-3 rounded-lg border p-3">
+                    <div className="grid gap-3 md:grid-cols-[8.5rem_6.5rem_1fr_11.5rem_auto] md:items-end">
+                      <Field>
+                        <FieldLabel htmlFor={`collection-server-${index}`}>平台</FieldLabel>
+                        <Controller
+                          control={form.control}
+                          name={`collections.${index}.server`}
+                          render={({ field }) => (
+                            <Select
+                              value={field.value}
+                              onValueChange={next => {
+                                const nextServer = next as GatewayServer
+                                field.onChange(nextServer)
+                                if (nextServer === 'tencent' && form.getValues(`collections.${index}.type`) === 'album') {
+                                  form.setValue(`collections.${index}.type`, 'playlist', { shouldDirty: true, shouldValidate: true })
+                                }
+                                const currentQuality = form.getValues(`collections.${index}.quality`)
+                                if (currentQuality && !isQualityValidForServer(nextServer, currentQuality)) {
+                                  form.setValue(`collections.${index}.quality`, '', { shouldDirty: true, shouldValidate: true })
+                                }
+                              }}
+                            >
+                              <SelectTrigger id={`collection-server-${index}`} className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="netease">网易云音乐</SelectItem>
+                                <SelectItem value="tencent">QQ 音乐</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          )}
+                        />
+                      </Field>
+
+                      <Field>
+                        <FieldLabel htmlFor={`collection-type-${index}`}>类型</FieldLabel>
+                        <Controller
+                          control={form.control}
+                          name={`collections.${index}.type`}
+                          render={({ field }) => (
+                            <Select
+                              value={field.value}
+                              onValueChange={next => field.onChange(next as GatewayCollectionType)}
+                              disabled={server === 'tencent'}
+                            >
+                              <SelectTrigger id={`collection-type-${index}`} className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="playlist">歌单</SelectItem>
+                                <SelectItem value="album" disabled={server === 'tencent'}>
+                                  专辑
+                                </SelectItem>
+                              </SelectContent>
+                            </Select>
+                          )}
+                        />
+                      </Field>
+
+                      <Field data-invalid={Boolean(idError) || undefined}>
+                        <FieldLabel htmlFor={`collection-id-${index}`}>歌单 / 专辑 ID</FieldLabel>
+                        <Controller
+                          control={form.control}
+                          name={`collections.${index}.id`}
+                          render={({ field }) => (
+                            <Input
+                              {...field}
+                              id={`collection-id-${index}`}
+                              placeholder="例如：123456789"
+                              aria-invalid={Boolean(idError)}
+                            />
+                          )}
+                        />
+                      </Field>
+
+                      <Field>
+                        <FieldLabel htmlFor={`collection-quality-${index}`}>音质覆盖</FieldLabel>
+                        <Controller
+                          control={form.control}
+                          name={`collections.${index}.quality`}
+                          render={({ field }) => (
+                            <Select value={toSelectValue(field.value)} onValueChange={v => field.onChange(fromSelectValue(v))}>
+                              <SelectTrigger id={`collection-quality-${index}`} className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {qualityOptions.map(opt => (
+                                  <SelectItem key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          )}
+                        />
+                      </Field>
+
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          title="复制公开 API 地址"
+                          aria-label={`复制第 ${index + 1} 项调用地址`}
+                          onClick={() => void copyCollectionUrl(index)}
+                        >
+                          <CopyIcon />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          disabled={fields.length <= 1}
+                          title="删除此项"
+                          aria-label={`删除第 ${index + 1} 项`}
+                          onClick={() => remove(index)}
+                        >
+                          <Trash2Icon />
+                        </Button>
+                      </div>
+                    </div>
+                    {rowError && <FieldError>{rowError}</FieldError>}
+                  </div>
+                )
+              })}
+              {rootCollectionError && <FieldError>{rootCollectionError}</FieldError>}
+            </div>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>来源域名与防滥用限流</CardTitle>
+          <CardDescription>
+            控制允许跨域播放的博客来源域名（CORS）、反代真实 IP 提取头及内置每 IP 限流阈值。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="site-gateway-public-base">公开基址（同步自 PUBLIC_BASE_URL）</FieldLabel>
+              <Input id="site-gateway-public-base" value={state.publicBase} readOnly disabled />
+              <FieldDescription>歌单内的音频、封面与歌词跳转地址固定使用此域名生成，无法在后台单独偏离。</FieldDescription>
+            </Field>
+
+            <FormField
+              control={form.control}
+              name="originsText"
+              label="允许访问的来源域名（Origins）"
+              description="每行一个完整 HTTPS Origin（例如 https://blog.example.com），不能包含结尾斜杠或路径"
+            >
+              {field => (
+                <Textarea
+                  {...field}
+                  rows={3}
+                  placeholder={'https://blog.example.com\nhttps://www.example.com'}
+                  className="font-mono text-sm"
+                />
+              )}
+            </FormField>
+
+            <FieldSeparator />
+
+            <FormField
+              control={form.control}
+              name="rateLimitEnabled"
+              label="启用内置每 IP 限流"
+              description="单 VPS 直连模式强烈建议开启；套 Cloudflare Worker 时开启可作为源站第二道防线"
+              orientation="horizontal"
+            >
+              {field => <Switch id={field.id} checked={field.value} onCheckedChange={field.onChange} />}
+            </FormField>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="requestsPerMinute"
+                label="每分钟请求上限（RPM）"
+                description={`留空默认 ${DEFAULT_RPM} 次/分钟`}
+              >
+                {field => <Input {...field} inputMode="numeric" disabled={!rateLimitEnabled} />}
+              </FormField>
+
+              <FormField
+                control={form.control}
+                name="burst"
+                label="瞬时突发容量（Burst）"
+                description={`留空默认 ${DEFAULT_BURST}（单页并发加载歌单与封面所需余量）`}
+              >
+                {field => <Input {...field} inputMode="numeric" disabled={!rateLimitEnabled} />}
+              </FormField>
+            </div>
+
+            <FormField
+              control={form.control}
+              name="clientIPHeader"
+              label="反代真实 IP 请求头"
+              description={
+                state.clientIPHeaderFromEnv
+                  ? '已由环境变量 SITE_GATEWAY_CLIENT_IP_HEADER 固定，无法在此修改'
+                  : state.defaultClientIPHeader
+                    ? `留空时自动继承 ADMIN_CLIENT_IP_HEADER（${state.defaultClientIPHeader}）`
+                    : '如位于 Nginx / Caddy 后，可填写 X-Real-IP 或 X-Forwarded-For；未填写时按代理地址限流'
+              }
+            >
+              {field => (
+                <Input
+                  {...field}
+                  placeholder={state.defaultClientIPHeader ? `留空继承 ${state.defaultClientIPHeader}` : '例如：X-Real-IP'}
+                  disabled={state.clientIPHeaderFromEnv}
+                />
+              )}
+            </FormField>
+
+            <FieldSeparator />
+
+            <Field orientation="horizontal" className="flex-wrap gap-3">
+              <Button type="submit" disabled={save.isPending || !canSubmit}>
+                {save.isPending && <Spinner />}
+                {state.listening ? '保存并热生效' : '保存配置'}
+              </Button>
+              {state.source === 'database' && (
+                <Button type="button" variant="outline" disabled={resetToFile.isPending} onClick={() => void handleReset()}>
+                  {resetToFile.isPending ? <Spinner /> : <RotateCcwIcon />}
+                  {state.fileConfigured ? '恢复文件配置' : '清空后台配置'}
+                </Button>
+              )}
+            </Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+    </form>
+  )
+}

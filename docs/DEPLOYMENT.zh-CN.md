@@ -20,10 +20,9 @@
 
 适合开源用户直接在自己的 VPS 上部署一套服务，让个人博客、APlayer/MetingJS 或自写轻量网页端直接访问。
 
-1. 基于 [site-gateway.example.json](../deploy/site-gateway.example.json) 创建 `/etc/openmusic-meting/site-gateway.json`：
-   - `"origins"` 填写允许跨域调用的前端 HTTPS 源站。
-   - 可选设置 `"defaultQuality"`（如 `"exhigh"` 对应 320k）、`"allowJSONLyrics": true`（允许 `format=json` 结构化歌词）、`"clientIPHeader"`（Nginx 用 `"X-Real-IP"`，Caddy 用 `"X-Forwarded-For"`）以及 `"rateLimit"`。
-   - 当公开域名与 `PUBLIC_BASE_URL` 一致时，可省略 `publicBase`。
+1. **配置站点网关（推荐直接用后台 GUI，免重启热生效）**：
+   - **后台可视化管理（推荐）**：只需设置 `METING_SITE_GATEWAY_ADDR=127.0.0.1:3358`（无需手动编写 JSON 文件），登录 `/admin` 后进入 **站点网关** 页面，直接配置允许跨域的 HTTPS `origins`、白名单歌单/专辑、全局及单歌单音质上限与限流参数，保存即刻热生效。
+   - **静态 JSON 文件兜底（可选）**：也可基于 [site-gateway.example.json](../deploy/site-gateway.example.json) 创建 `/etc/openmusic-meting/site-gateway.json` 并通过 `METING_SITE_GATEWAY_CONFIG` 加载；后台保存的配置优先于文件，且随时可一键恢复为文件配置。
 2. 配置 `meting` 环境变量（无需配置 `MUSIC_ORIGIN_SECRET`；启用后台时 `METING_API_TOKEN` 也可省略，网关会自动签发进程内临时令牌）：
    ```sh
    PUBLIC_BASE_URL=https://music.example.com
@@ -31,7 +30,7 @@
    METING_NATIVE_ADMIN=true
    ADMIN_CLIENT_IP_HEADER=X-Real-IP
    SITE_GATEWAY_CLIENT_IP_HEADER=X-Real-IP
-   METING_SITE_GATEWAY_CONFIG=/etc/openmusic-meting/site-gateway.json
+   METING_SITE_GATEWAY_ADDR=127.0.0.1:3358
    ```
 3. 使用 [openmusic-meting.service.example](../deploy/openmusic-meting.service.example) 启动并加固 `systemd` 服务，并在前端架设 [Caddyfile.example](../deploy/Caddyfile.example) 或 [nginx-standalone.conf.example](../deploy/nginx-standalone.conf.example)，将 `/api` 反代至 `127.0.0.1:3358`，`/admin` 反代至 `127.0.0.1:3357`。
 

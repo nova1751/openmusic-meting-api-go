@@ -20,10 +20,9 @@
 
 Ideal when you want to deploy a lightweight server once and point a blog, APlayer/MetingJS widget, or custom web player directly at your VPS.
 
-1. Create `/etc/openmusic-meting/site-gateway.json` from [site-gateway.example.json](../deploy/site-gateway.example.json):
-   - Set `"origins"` to the exact HTTPS origins of your frontend sites.
-   - Optionally set `"defaultQuality"` (e.g. `"exhigh"` for 320 kbps), `"allowJSONLyrics": true`, `"clientIPHeader"` (`"X-Real-IP"` for Nginx, `"X-Forwarded-For"` for Caddy), and `"rateLimit"`.
-   - `publicBase` can be omitted when it matches `PUBLIC_BASE_URL`.
+1. **Configure the Site Gateway (GUI or JSON file)**:
+   - **Recommended (Admin GUI, zero-downtime hot reload)**: Set `METING_SITE_GATEWAY_ADDR=127.0.0.1:3358` (no JSON file required), sign in to `/admin`, open **站点网关 (Site Gateway)**, add your allowed HTTPS `origins`, playlist/album `collections`, and global/per-collection quality caps, then click **Save** — changes apply immediately without restarting.
+   - **Optional JSON file fallback**: Create `/etc/openmusic-meting/site-gateway.json` from [site-gateway.example.json](../deploy/site-gateway.example.json) and pass `METING_SITE_GATEWAY_CONFIG`. Settings saved in the admin UI take precedence over the file, and can be reset back to the file at any time.
 2. Configure `meting` environment variables (leave `MUSIC_ORIGIN_SECRET` unset; `METING_API_TOKEN` is also optional when running the admin):
    ```sh
    PUBLIC_BASE_URL=https://music.example.com
@@ -31,7 +30,7 @@ Ideal when you want to deploy a lightweight server once and point a blog, APlaye
    METING_NATIVE_ADMIN=true
    ADMIN_CLIENT_IP_HEADER=X-Real-IP
    SITE_GATEWAY_CLIENT_IP_HEADER=X-Real-IP
-   METING_SITE_GATEWAY_CONFIG=/etc/openmusic-meting/site-gateway.json
+   METING_SITE_GATEWAY_ADDR=127.0.0.1:3358
    ```
 3. Run `meting` with [openmusic-meting.service.example](../deploy/openmusic-meting.service.example) and put [Caddyfile.example](../deploy/Caddyfile.example) or [nginx-standalone.conf.example](../deploy/nginx-standalone.conf.example) in front of `127.0.0.1:3358` (`/api`) and `127.0.0.1:3357` (`/admin`).
 

@@ -137,9 +137,13 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	siteConfig, err := loadSiteGateway(cfg)
-	if err != nil {
-		return err
+	var fileSiteConfig *sitegateway.Config
+	if cfg.SiteGatewayConfig != "" {
+		loaded, err := loadSiteGateway(cfg)
+		if err != nil {
+			return err
+		}
+		fileSiteConfig = &loaded
 	}
 	var db *store.Store
 	var keyFile string
@@ -151,6 +155,31 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		defer db.Close()
 		if err := checkAPIToken(ctx, cfg, db, logger); err != nil {
 			return err
+		}
+	}
+	var dbSiteConfig *sitegateway.Config
+	if db != nil {
+		raw, err := db.SiteGatewayConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("read site gateway configuration: %w", err)
+		}
+		if raw = strings.TrimSpace(raw); raw != "" {
+			parsed, err := parseStoredSiteGateway(raw, cfg)
+			if err != nil {
+				logger.Warn("ignoring invalid stored site gateway configuration", "error", err)
+			} else {
+				dbSiteConfig = &parsed
+			}
+		}
+	}
+	activeSiteConfig := dbSiteConfig
+	siteGatewaySource := "database"
+	if activeSiteConfig == nil {
+		activeSiteConfig = fileSiteConfig
+		if activeSiteConfig != nil {
+			siteGatewaySource = "file"
+		} else {
+			siteGatewaySource = "none"
 		}
 	}
 
@@ -236,9 +265,9 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 125 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10,
 	}}
-	var gateway *sitegateway.Gateway
+	var reloader *sitegateway.Reloader
 	var gatewayAddr string
-	if cfg.SiteGatewayConfig != "" {
+	if cfg.SiteGatewayConfig != "" || cfg.SiteGatewayAddr != "" || dbSiteConfig != nil {
 		gwToken := cfg.Token
 		if gwToken == "" {
 			var raw [32]byte
@@ -248,9 +277,14 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			gwToken = hex.EncodeToString(raw[:])
 			options.Verifier.SetInternalToken(gwToken)
 		}
-		gateway, err = sitegateway.New(api, gwToken, cfg.SiteGatewaySecret, siteConfig)
+		reloader, err = sitegateway.NewReloader(api, gwToken, cfg.SiteGatewaySecret)
 		if err != nil {
 			return err
+		}
+		if activeSiteConfig != nil {
+			if _, err := reloader.Apply(*activeSiteConfig); err != nil {
+				return err
+			}
 		}
 		addr := cfg.SiteGatewayAddr
 		if addr == "" {
@@ -261,9 +295,19 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		}
 		gatewayAddr = addr
 		servers = append(servers, &http.Server{
-			Addr: addr, Handler: gateway, ErrorLog: serverLog, ReadHeaderTimeout: 5 * time.Second,
+			Addr: addr, Handler: reloader, ErrorLog: serverLog, ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second,
 			IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10,
+		})
+	}
+	if admin != nil {
+		admin.AttachSiteGateway(nativeadmin.SiteGatewayRuntime{
+			Reloader:              reloader,
+			ListenAddr:            gatewayAddr,
+			RequireSecret:         cfg.SiteGatewaySecret != "",
+			FileConfig:            fileSiteConfig,
+			EnvClientIPHeader:     cfg.SiteGatewayClientIPHeader,
+			DefaultClientIPHeader: cfg.AdminClientIPHeader,
 		})
 	}
 	listeners := make([]net.Listener, 0, len(servers))
@@ -276,18 +320,15 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		listeners = append(listeners, listener)
 	}
 	logger.Info("server listening", "address", listeners[0].Addr().String(), "admin", admin != nil, "database", db != nil, "version", version)
-	if gateway != nil {
-		logger.Info("site gateway listening", "address", gatewayAddr, "originSecret", gateway.RequireSecret(), "rateLimit", gateway.RateLimitEnabled(), "clientIPHeader", gateway.ClientIPHeader())
-		if gateway.RateLimitEnabled() && gateway.ClientIPHeader() == "" {
+	if reloader != nil {
+		logger.Info("site gateway listening", "address", gatewayAddr, "configured", activeSiteConfig != nil, "source", siteGatewaySource, "originSecret", reloader.RequireSecret(), "rateLimit", reloader.RateLimitEnabled(), "clientIPHeader", reloader.ClientIPHeader())
+		if reloader.RateLimitEnabled() && reloader.ClientIPHeader() == "" {
 			logger.Warn("site gateway rate limiter uses the proxy peer address because no client IP header is set; set SITE_GATEWAY_CLIENT_IP_HEADER, ADMIN_CLIENT_IP_HEADER, or clientIPHeader in the gateway config")
 		}
 	}
 
 	var background sync.WaitGroup
 	backgroundCtx, stopBackground := context.WithCancel(ctx)
-	if gateway != nil {
-		gateway.BindContext(backgroundCtx)
-	}
 	if admin != nil {
 		background.Go(func() { admin.RunBackups(backgroundCtx) })
 		background.Go(func() { admin.RunMonitor(backgroundCtx) })
@@ -295,8 +336,8 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if db != nil {
 		background.Go(func() { flushTokenUsage(backgroundCtx, db, logger) })
 	}
-	if gateway != nil {
-		background.Go(func() { gateway.Warm(backgroundCtx) })
+	if reloader != nil {
+		background.Go(func() { reloader.Start(backgroundCtx) })
 	}
 
 	result := make(chan error, len(servers))
@@ -488,14 +529,29 @@ func loadSiteGateway(cfg config.Config) (sitegateway.Config, error) {
 	if cfg.PublicBase == nil || err != nil || cfg.PublicBase.String() != siteBase.String() {
 		return siteConfig, errors.New("PUBLIC_BASE_URL must match the site gateway public base")
 	}
-	if siteConfig.ClientIPHeader == "" {
-		if cfg.SiteGatewayClientIPHeader != "" {
-			siteConfig.ClientIPHeader = cfg.SiteGatewayClientIPHeader
-		} else if cfg.AdminClientIPHeader != "" {
-			siteConfig.ClientIPHeader = cfg.AdminClientIPHeader
-		}
-	}
+	applySiteGatewayEnvDefaults(&siteConfig, cfg)
 	return siteConfig, nil
+}
+
+func parseStoredSiteGateway(raw string, cfg config.Config) (sitegateway.Config, error) {
+	var siteConfig sitegateway.Config
+	if err := json.Unmarshal([]byte(raw), &siteConfig); err != nil {
+		return siteConfig, fmt.Errorf("invalid stored site gateway config: %w", err)
+	}
+	if cfg.PublicBase == nil {
+		return siteConfig, errors.New("PUBLIC_BASE_URL is required for site gateway")
+	}
+	siteConfig.PublicBase = cfg.PublicBase.String()
+	applySiteGatewayEnvDefaults(&siteConfig, cfg)
+	return sitegateway.NormalizeConfig(siteConfig)
+}
+
+func applySiteGatewayEnvDefaults(siteConfig *sitegateway.Config, cfg config.Config) {
+	if cfg.SiteGatewayClientIPHeader != "" {
+		siteConfig.ClientIPHeader = cfg.SiteGatewayClientIPHeader
+	} else if siteConfig.ClientIPHeader == "" && cfg.AdminClientIPHeader != "" {
+		siteConfig.ClientIPHeader = cfg.AdminClientIPHeader
+	}
 }
 
 // flushTokenUsage writes token statistics every ten seconds and once more on shutdown.

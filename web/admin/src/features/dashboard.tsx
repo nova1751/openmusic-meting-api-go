@@ -2,6 +2,7 @@ import '@/lib/zod-config'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ActivityIcon,
+  GlobeIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
   MusicIcon,
@@ -52,6 +53,7 @@ import { queries } from '@/lib/queries'
 
 const AccountsPanel = lazy(() => import('@/features/accounts/accounts-panel').then(m => ({ default: m.AccountsPanel })))
 const TokensPanel = lazy(() => import('@/features/tokens/tokens-panel').then(m => ({ default: m.TokensPanel })))
+const SiteGatewayPanel = lazy(() => import('@/features/site-gateway/site-gateway-panel').then(m => ({ default: m.SiteGatewayPanel })))
 const MonitorPanel = lazy(() => import('@/features/monitor/monitor-panel').then(m => ({ default: m.MonitorPanel })))
 const UsersPanel = lazy(() => import('@/features/users/users-panel').then(m => ({ default: m.UsersPanel })))
 const SettingsPanel = lazy(() => import('@/features/settings/settings-panel').then(m => ({ default: m.SettingsPanel })))
@@ -79,6 +81,7 @@ const ADMIN_NAV_GROUPS: NavGroup[] = [
     items: [
       { value: 'accounts', label: '音源账号', group: '核心管理', icon: MusicIcon },
       { value: 'tokens', label: 'API Token', group: '核心管理', icon: KeyRoundIcon },
+      { value: 'site-gateway', label: '站点网关', group: '核心管理', icon: GlobeIcon },
       { value: 'monitor', label: '监测通知', group: '核心管理', icon: ActivityIcon },
     ],
   },
@@ -199,6 +202,8 @@ function DashboardShell({ session, onLogout }: DashboardProps) {
         return <AccountsPanel />
       case 'tokens':
         return <TokensPanel />
+      case 'site-gateway':
+        return <SiteGatewayPanel />
       case 'monitor':
         return <MonitorPanel />
       case 'users':

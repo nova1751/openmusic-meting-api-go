@@ -1,0 +1,130 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ConfirmProvider } from '@/components/confirm-dialog'
+import type { SiteGatewayState, UpdateSiteGatewayRequest } from '@/lib/api-types'
+import { createTestQueryClient, json, stubFetch, wrapperFor } from '@/test/utils'
+import { SiteGatewayPanel } from './site-gateway-panel'
+
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
+
+const FILE_STATE: SiteGatewayState = {
+  listening: true,
+  listenAddr: '127.0.0.1:3358',
+  requireSecret: true,
+  source: 'file',
+  fileConfigured: true,
+  publicBase: 'https://music.example.com',
+  clientIPHeaderFromEnv: true,
+  defaultClientIPHeader: 'X-Real-Ip',
+  config: {
+    publicBase: 'https://music.example.com',
+    origins: ['https://blog.example.com'],
+    collections: [{ server: 'netease', type: 'playlist', id: '111', quality: 'standard' }],
+    defaultQuality: 'standard',
+    allowJSONLyrics: false,
+    clientIPHeader: 'Cf-Connecting-Ip',
+    rateLimit: { requestsPerMinute: 180, burst: 45, disabled: false },
+  },
+}
+
+function renderPanel(initial: SiteGatewayState = FILE_STATE) {
+  const puts: UpdateSiteGatewayRequest[] = []
+  let deleted = false
+  let current = initial
+
+  stubFetch({
+    'GET /admin/api/site-gateway': () => json(200, current),
+    'PUT /admin/api/site-gateway': init => {
+      const body = JSON.parse(String(init?.body)) as UpdateSiteGatewayRequest
+      puts.push(body)
+      current = {
+        ...current,
+        source: 'database',
+        config: {
+          publicBase: current.publicBase,
+          origins: body.origins,
+          collections: body.collections,
+          defaultQuality: body.defaultQuality,
+          allowJSONLyrics: body.allowJSONLyrics,
+          clientIPHeader: current.clientIPHeaderFromEnv ? 'Cf-Connecting-Ip' : body.clientIPHeader,
+          rateLimit: body.rateLimit,
+        },
+      }
+      return json(200, current)
+    },
+    'DELETE /admin/api/site-gateway': () => {
+      deleted = true
+      current = FILE_STATE
+      return json(200, current)
+    },
+  })
+
+  const Wrapper = wrapperFor(createTestQueryClient())
+  render(
+    <Wrapper>
+      <ConfirmProvider>
+        <SiteGatewayPanel />
+      </ConfirmProvider>
+    </Wrapper>,
+  )
+  return { puts, wasDeleted: () => deleted, user: userEvent.setup() }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('SiteGatewayPanel', () => {
+  it('renders live file-backed status and saves updated collections and origins', async () => {
+    const { puts, user } = renderPanel()
+
+    expect(await screen.findByText('运行中')).toBeInTheDocument()
+    expect(screen.getByText('边缘密钥模式（Worker）')).toBeInTheDocument()
+    expect(screen.getByLabelText('反代真实 IP 请求头')).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: /添加条目/ }))
+    const idInputs = screen.getAllByLabelText('歌单 / 专辑 ID')
+    expect(idInputs).toHaveLength(2)
+    await user.type(idInputs[1], '222')
+
+    const origins = screen.getByLabelText('允许访问的来源域名（Origins）')
+    await user.type(origins, '\nhttps://www.example.com')
+
+    await user.click(screen.getByRole('button', { name: '保存并热生效' }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({
+      origins: ['https://blog.example.com', 'https://www.example.com'],
+      defaultQuality: 'standard',
+      allowJSONLyrics: false,
+      clientIPHeader: '',
+      rateLimit: { disabled: false, requestsPerMinute: 180, burst: 45 },
+      collections: [
+        { server: 'netease', type: 'playlist', id: '111', quality: 'standard' },
+        { server: 'netease', type: 'playlist', id: '222' },
+      ],
+    })
+  })
+
+  it('rejects insecure HTTP origins before calling the API', async () => {
+    const { puts, user } = renderPanel()
+    const origins = await screen.findByLabelText('允许访问的来源域名（Origins）')
+    await user.clear(origins)
+    await user.type(origins, 'http://insecure.example.com')
+    await user.click(screen.getByRole('button', { name: '保存并热生效' }))
+
+    expect(await screen.findByText(/必须是完整 HTTPS Origin/)).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+  })
+
+  it('resets database override back to file configuration after confirmation', async () => {
+    const dbState: SiteGatewayState = { ...FILE_STATE, source: 'database' }
+    const { wasDeleted, user } = renderPanel(dbState)
+
+    await user.click(await screen.findByRole('button', { name: '恢复文件配置' }))
+    await user.click(await screen.findByRole('button', { name: '恢复文件配置', hidden: false }))
+
+    await waitFor(() => expect(wasDeleted()).toBe(true))
+  })
+})
