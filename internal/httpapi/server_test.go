@@ -110,6 +110,30 @@ func TestMergeLRC(t *testing.T) {
 	if got != "[00:01.001]归\n[00:02.050]来 (come)" {
 		t.Fatal(got)
 	}
+
+	// Millisecond-less [mm:ss], colon [mm:ss:xx], duplicate timestamps, stray \r, and multi-tag lines.
+	raw := "[00:10]keep falling\r\n[01:13]line one\n[01:13]line two\n[01:20:50][02:00]chorus"
+	trans := "[by:author]\n[00:10]不停跌落\n[01:13]第一句\n[01:13]第二句\n[01:20.5]副歌"
+	merged := mergeLRC(raw, trans)
+	want := strings.Join([]string{
+		"[00:10.000]keep falling (不停跌落)",
+		"[01:13.000]line one (第一句)",
+		"[01:13.000]line two (第二句)",
+		"[01:20.500]chorus (副歌)",
+		"[02:00.000]chorus",
+	}, "\n")
+	if merged != want {
+		t.Fatalf("merged mismatch:\ngot:\n%s\nwant:\n%s", merged, want)
+	}
+
+	// Even without translation, [mm:ss] timestamps are normalized for players like APlayer.
+	if norm := mergeLRC("[00:10]solo\r", ""); norm != "[00:10.000]solo" {
+		t.Fatalf("normalized solo = %q", norm)
+	}
+	// Untimed lyrics are preserved intact.
+	if plain := mergeLRC("纯音乐，请欣赏", ""); plain != "纯音乐，请欣赏" {
+		t.Fatalf("untimed lyrics = %q", plain)
+	}
 }
 
 func TestQishuiRoomFMExcludesPreviouslyPlayedTracks(t *testing.T) {
@@ -212,7 +236,7 @@ func TestCORSHeadersPlainLRCGzipAndSkipLoudness(t *testing.T) {
 	}))
 	defer loudnessSrv.Close()
 
-	longLyric := strings.Repeat("[00:10.00]Lyric line for gzip compression\n", 20)
+	longLyric := strings.TrimSuffix(strings.Repeat("[00:10.000]Lyric line for gzip compression\n", 20), "\n")
 	cfg := options(func(_ context.Context, req music.Request) (music.Result, error) {
 		if req.Type == "lrc" {
 			return music.Result{Lyrics: music.Lyrics{Lyric: longLyric}}, nil

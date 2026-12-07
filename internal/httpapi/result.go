@@ -118,7 +118,7 @@ func makeLink(base string, field json.RawMessage, req music.Request, kind string
 	return data
 }
 
-var lrcLine = regexp.MustCompile(`^\[(\d{2}):(\d{2})\.(\d*)\](.*)$`)
+var lrcTag = regexp.MustCompile(`^\[(\d{2,3}):(\d{2})(?:[.:](\d+))?\]`)
 
 type timedLine struct {
 	ms   int
@@ -127,37 +127,48 @@ type timedLine struct {
 
 func parseLRC(text string) []timedLine {
 	var lines []timedLine
-	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		m := lrcLine.FindStringSubmatch(line)
-		if m == nil {
-			continue
+	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r", ""), "\n") {
+		rest := line
+		var stamps []int
+		for {
+			m := lrcTag.FindStringSubmatch(rest)
+			if m == nil {
+				break
+			}
+			minutes, _ := strconv.Atoi(m[1])
+			seconds, _ := strconv.Atoi(m[2])
+			ms := 0
+			if m[3] != "" {
+				ms, _ = strconv.Atoi((m[3] + "000")[:3])
+			}
+			stamps = append(stamps, minutes*60000+seconds*1000+ms)
+			rest = rest[len(m[0]):]
 		}
-		minutes, _ := strconv.Atoi(m[1])
-		seconds, _ := strconv.Atoi(m[2])
-		ms, _ := strconv.Atoi((m[3] + "000")[:3])
-		lines = append(lines, timedLine{ms: minutes*60000 + seconds*1000 + ms, text: m[4]})
+		for _, stamp := range stamps {
+			lines = append(lines, timedLine{ms: stamp, text: rest})
+		}
 	}
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].ms < lines[j].ms })
 	return lines
 }
 
 func mergeLRC(lyrics, translation string) string {
-	translations := parseLRC(translation)
-	if len(translations) == 0 {
-		return lyrics
-	}
 	base := parseLRC(lyrics)
 	if len(base) == 0 {
-		return lyrics
+		return strings.ReplaceAll(lyrics, "\r", "")
 	}
+	translations := parseLRC(translation)
 	output := make([]string, 0, len(base))
 	j := 0
 	for _, line := range base {
-		for j+1 < len(translations) && translations[j].ms < line.ms {
+		for j < len(translations) && translations[j].ms < line.ms {
 			j++
 		}
-		if translations[j].ms == line.ms && translations[j].text != "" {
-			line.text += " (" + translations[j].text + ")"
+		if j < len(translations) && translations[j].ms == line.ms {
+			if translations[j].text != "" {
+				line.text += " (" + translations[j].text + ")"
+			}
+			j++
 		}
 		output = append(output, fmt.Sprintf("[%02d:%02d.%03d]%s", line.ms/60000, line.ms/1000%60, line.ms%1000, line.text))
 	}
