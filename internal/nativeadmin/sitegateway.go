@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/adminapi"
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
 	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 	"github.com/nova1751/openmusic-meting-api-go/internal/sitegateway"
 )
+
+// SiteGatewayProbe tests whether a target playlist, album, or FM feed is
+// reachable upstream using the live provider and account pool.
+type SiteGatewayProbe func(ctx context.Context, server, kind, id string) (trackCount int, sampleTitle string, err error)
 
 // SiteGatewayRuntime connects the native admin UI to the optional live
 // sitegateway listener and startup configuration.
@@ -21,6 +26,7 @@ type SiteGatewayRuntime struct {
 	FileConfig            *sitegateway.Config
 	EnvClientIPHeader     string
 	DefaultClientIPHeader string
+	Probe                 SiteGatewayProbe
 }
 
 // AttachSiteGateway wires the live sitegateway reloader and startup metadata
@@ -260,6 +266,69 @@ func (a *Admin) resetSiteGateway(w http.ResponseWriter, r *http.Request, s *sess
 		return
 	}
 	writeJSON(w, http.StatusOK, state)
+}
+
+func (a *Admin) testSiteGatewayTarget(w http.ResponseWriter, r *http.Request, _ *session) {
+	var input adminapi.TestSiteGatewayTargetRequest
+	if decodeJSON(r, &input) != nil {
+		writeError(w, http.StatusBadRequest, "探测参数格式无效")
+		return
+	}
+	server := strings.ToLower(strings.TrimSpace(input.Server))
+	kind := strings.ToLower(strings.TrimSpace(input.Type))
+	id := strings.TrimSpace(input.ID)
+	if server != "netease" && server != "tencent" {
+		writeError(w, http.StatusBadRequest, "仅支持探测网易云音乐（netease）与 QQ 音乐（tencent）")
+		return
+	}
+	switch kind {
+	case "playlist":
+		if id == "" || len(id) > 256 {
+			writeError(w, http.StatusBadRequest, "请先填写有效的歌单 ID")
+			return
+		}
+	case "album":
+		if server != "netease" || id == "" || len(id) > 256 {
+			writeError(w, http.StatusBadRequest, "仅网易云音乐支持专辑探测，且专辑 ID 不能为空")
+			return
+		}
+	case "fm":
+		id = ""
+	default:
+		writeError(w, http.StatusBadRequest, "仅支持探测歌单（playlist）、专辑（album）或共享 FM（fm）")
+		return
+	}
+	if a.siteGateway.Probe == nil {
+		writeError(w, http.StatusServiceUnavailable, "当前运行模式未挂载上游探测器")
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	start := time.Now()
+	count, sample, err := a.siteGateway.Probe(probeCtx, server, kind, id)
+	latencyMs := time.Since(start).Milliseconds()
+	if err != nil {
+		writeJSON(w, http.StatusOK, adminapi.TestSiteGatewayTargetResponse{
+			OK:        false,
+			LatencyMs: latencyMs,
+			Error:     "上游探测失败：" + err.Error(),
+		})
+		return
+	}
+	if count == 0 {
+		writeJSON(w, http.StatusOK, adminapi.TestSiteGatewayTargetResponse{
+			OK:        false,
+			LatencyMs: latencyMs,
+			Error:     "上游返回空列表，请检查 ID 是否正确或歌单是否设为公开",
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, adminapi.TestSiteGatewayTargetResponse{
+		OK:          true,
+		TrackCount:  count,
+		SampleTitle: sample,
+		LatencyMs:   latencyMs,
+	})
 }
 
 func validateSiteGatewayInput(cfg sitegateway.Config) string {

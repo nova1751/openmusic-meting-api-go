@@ -49,6 +49,10 @@ func (a *Admin) overview(w http.ResponseWriter, r *http.Request, s *session) {
 	for i, e := range events {
 		eventDTOs[i] = monitorEventDTO(e)
 	}
+	siteGateway, err := a.resolveSiteGatewayState(ctx)
+	if a.storeError(w, r, err, "") {
+		return
+	}
 	settings := a.Store.Settings()
 	writeJSON(w, http.StatusOK, adminapi.OverviewResponse{
 		Accounts:      accountDTOs,
@@ -59,5 +63,6 @@ func (a *Admin) overview(w http.ResponseWriter, r *http.Request, s *session) {
 		Tokens:        tokenDTOs,
 		Users:         userDTOs,
 		TwoFactor:     adminapi.TwoFactorStatus{Enabled: twoFactorEnabled},
+		SiteGateway:   siteGateway,
 	})
 }

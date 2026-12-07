@@ -41,6 +41,27 @@ describe('OverviewPanel', () => {
       'GET /admin/api/users': () =>
         json(200, [{ username: 'root', role: 'admin', twoFactorEnabled: false, createdAt: 1, createdBy: 'system', lastLoginAt: null }]),
       'GET /admin/api/profile/2fa': () => json(200, { enabled: false }),
+      'GET /admin/api/site-gateway': () =>
+        json(200, {
+          listening: true,
+          listenAddr: '127.0.0.1:3358',
+          requireSecret: true,
+          source: 'file',
+          fileConfigured: true,
+          publicBase: 'https://music.example',
+          clientIPHeaderFromEnv: false,
+          defaultClientIPHeader: 'X-Real-Ip',
+          config: {
+            publicBase: 'https://music.example',
+            origins: ['https://blog.example'],
+            collections: [{ server: 'netease', type: 'playlist', id: '1' }],
+            defaultQuality: 'standard',
+            allowJSONLyrics: false,
+            clientIPHeader: 'X-Real-Ip',
+            rateLimit: { requestsPerMinute: 180, burst: 45, disabled: false },
+            fm: { enabled: false, servers: [], refreshMinutes: 15, quality: '' },
+          },
+        }),
     })
 
     render(<OverviewPanel onNavigate={onNavigate} />, { wrapper: wrapperFor(createTestQueryClient()) })

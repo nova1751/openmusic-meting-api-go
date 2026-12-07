@@ -191,6 +191,7 @@ func (a *Admin) routes() {
 	a.handle("GET /admin/api/site-gateway", adminOnly, a.getSiteGateway)
 	a.handle("PUT /admin/api/site-gateway", adminOnly, a.updateSiteGateway)
 	a.handle("DELETE /admin/api/site-gateway", adminOnly, a.resetSiteGateway)
+	a.handle("POST /admin/api/site-gateway/test", adminOnly, a.testSiteGatewayTarget)
 	a.handle("GET /admin/api/backups", adminOnly, a.getBackupStatus)
 	a.handle("POST /admin/api/backups", adminOnly, a.triggerBackup)
 

@@ -15,6 +15,17 @@ const EMPTY_OVERVIEW = {
   tokens: [],
   users: [],
   twoFactor: { enabled: false },
+  siteGateway: {
+    listening: false,
+    listenAddr: '',
+    requireSecret: false,
+    source: 'none',
+    fileConfigured: false,
+    publicBase: 'https://music.example',
+    clientIPHeaderFromEnv: false,
+    defaultClientIPHeader: '',
+    config: null,
+  },
 }
 const expired = () => json(401, { error: '请先登录' })
 

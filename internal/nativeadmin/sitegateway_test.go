@@ -52,6 +52,15 @@ func TestSiteGatewayAdminLifecycleAndHotReload(t *testing.T) {
 		FileConfig:            &fileCfg,
 		EnvClientIPHeader:     "Cf-Connecting-Ip",
 		DefaultClientIPHeader: "X-Real-Ip",
+		Probe: func(_ context.Context, server, kind, id string) (int, string, error) {
+			if server == "netease" && kind == "playlist" && id == "222" {
+				return 18, "晴天 - 周杰伦", nil
+			}
+			if server == "netease" && kind == "fm" {
+				return 5, "夜曲 - 周杰伦", nil
+			}
+			return 0, "", nil
+		},
 	})
 
 	c := login(t, admin, "admin", "local-fixture-password", "")
@@ -135,6 +144,24 @@ func TestSiteGatewayAdminLifecycleAndHotReload(t *testing.T) {
 	reloader.ServeHTTP(recFM, reqFM)
 	if recFM.Code != http.StatusOK || !strings.Contains(recFM.Body.String(), "FMTrack") {
 		t.Fatalf("reloaded netease FM = %d: %s", recFM.Code, recFM.Body.String())
+	}
+
+	// Probe endpoint verifies playlist, FM, and empty results.
+	probeOK := c.do(http.MethodPost, "/admin/api/site-gateway/test", adminapi.TestSiteGatewayTargetRequest{
+		Server: "netease", Type: "playlist", ID: "222",
+	})
+	if probeOK.Code != http.StatusOK {
+		t.Fatalf("POST site-gateway/test = %d: %s", probeOK.Code, probeOK.Body.String())
+	}
+	probeRes := decode[adminapi.TestSiteGatewayTargetResponse](t, probeOK)
+	if !probeRes.OK || probeRes.TrackCount != 18 || probeRes.SampleTitle != "晴天 - 周杰伦" {
+		t.Fatalf("unexpected probe response: %+v", probeRes)
+	}
+	probeEmpty := c.do(http.MethodPost, "/admin/api/site-gateway/test", adminapi.TestSiteGatewayTargetRequest{
+		Server: "netease", Type: "playlist", ID: "999",
+	})
+	if probeEmpty.Code != http.StatusOK || decode[adminapi.TestSiteGatewayTargetResponse](t, probeEmpty).OK {
+		t.Fatalf("expected ok=false for empty playlist, got %d %s", probeEmpty.Code, probeEmpty.Body.String())
 	}
 
 	// Non-admin user cannot access or mutate site-gateway config.

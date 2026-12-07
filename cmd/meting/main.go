@@ -237,6 +237,7 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	}
 	if db != nil {
 		options.Ready = db.Ping
+		options.AccountsVersion = db.AccountsVersion
 		options.Verifier.SetStoredTokens(func(token string) (string, bool) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -308,6 +309,34 @@ func run(ctx context.Context, logger *slog.Logger) error {
 			FileConfig:            fileSiteConfig,
 			EnvClientIPHeader:     cfg.SiteGatewayClientIPHeader,
 			DefaultClientIPHeader: cfg.AdminClientIPHeader,
+			Probe: func(probeCtx context.Context, server, kind, id string) (int, string, error) {
+				source, ok := options.Sources[server]
+				if !ok {
+					return 0, "", errors.New("平台未配置")
+				}
+				res, err := source.Accounts.Lookup(probeCtx, music.Request{Platform: server, Type: kind, ID: id}, source.Provider)
+				if err != nil {
+					return 0, "", err
+				}
+				sample := ""
+				if len(res.Items) > 0 {
+					first := res.Items[0]
+					title := first.Name
+					if title == "" {
+						title = first.Title
+					}
+					artist := first.Artist
+					if artist == "" {
+						artist = first.Author
+					}
+					if title != "" && artist != "" {
+						sample = title + " - " + artist
+					} else {
+						sample = title
+					}
+				}
+				return len(res.Items), sample, nil
+			},
 		})
 	}
 	listeners := make([]net.Listener, 0, len(servers))

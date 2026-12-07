@@ -40,10 +40,13 @@ type Options struct {
 	Audio          Audio
 	Admin          http.Handler
 	// Ready reports whether dependencies such as the database answer; nil means always ready.
-	Ready      func(context.Context) error
-	PublicBase *url.URL
-	Timeout    time.Duration
-	Logger     *slog.Logger
+	Ready func(context.Context) error
+	// AccountsVersion returns a monotonically increasing generation whenever
+	// stored accounts change so cached /api lookups refresh immediately.
+	AccountsVersion func() uint64
+	PublicBase      *url.URL
+	Timeout         time.Duration
+	Logger          *slog.Logger
 }
 
 type Server struct {
@@ -238,7 +241,11 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request, cookie string) {
 	if room {
 		result, err = source.Provider.Lookup(r.Context(), req)
 	} else if ttl := cacheTTLFor(req); ttl > 0 {
-		result, err = s.cache.getOrLoad(r.Context(), s.Timeout, lookupCacheKey(req), ttl, func(fetchCtx context.Context) (music.Result, error) {
+		var version uint64
+		if s.AccountsVersion != nil {
+			version = s.AccountsVersion()
+		}
+		result, err = s.cache.getOrLoad(r.Context(), s.Timeout, lookupCacheKey(req), version, ttl, func(fetchCtx context.Context) (music.Result, error) {
 			return source.Accounts.Lookup(fetchCtx, req, source.Provider)
 		})
 	} else {

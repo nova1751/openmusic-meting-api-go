@@ -89,6 +89,62 @@ export function parseOriginsLines(text: string): string[] {
     .filter(Boolean)
 }
 
+export interface ParsedCollectionLink {
+  server: GatewayServer
+  type: GatewayCollectionType
+  id: string
+}
+
+/**
+ * Extracts platform, type and numeric ID when an operator pastes a NetEase or
+ * QQ Music share URL into the collection ID box.
+ */
+export function parseCollectionLink(raw: string): ParsedCollectionLink | null {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+    return null
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  const host = parsed.hostname.toLowerCase()
+  const fullPath = `${parsed.pathname}${parsed.hash}`.toLowerCase()
+
+  if (host === 'music.163.com' || host.endsWith('.music.163.com')) {
+    // Handle both /playlist?id=123 and /#/playlist?id=123 (and /album?id=123).
+    let id = parsed.searchParams.get('id')?.trim() ?? ''
+    if (!id && parsed.hash.includes('?')) {
+      const hashQuery = parsed.hash.slice(parsed.hash.indexOf('?') + 1)
+      id = new URLSearchParams(hashQuery).get('id')?.trim() ?? ''
+    }
+    if (!id || !/^\d+$/.test(id)) return null
+    if (fullPath.includes('/album')) {
+      return { server: 'netease', type: 'album', id }
+    }
+    if (fullPath.includes('/playlist')) {
+      return { server: 'netease', type: 'playlist', id }
+    }
+    return null
+  }
+
+  if (host === 'y.qq.com' || host.endsWith('.y.qq.com')) {
+    const queryId = parsed.searchParams.get('id')?.trim() ?? ''
+    if (queryId && /^\d+$/.test(queryId) && (fullPath.includes('taoge') || fullPath.includes('playlist'))) {
+      return { server: 'tencent', type: 'playlist', id: queryId }
+    }
+    const match = parsed.pathname.match(/\/playlist\/(\d+)(?:\/|$)/i)
+    if (match?.[1]) {
+      return { server: 'tencent', type: 'playlist', id: match[1] }
+    }
+    return null
+  }
+
+  return null
+}
+
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 const collectionSchema = z.object({

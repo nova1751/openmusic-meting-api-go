@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { CopyIcon, PlusIcon, RotateCcwIcon, Trash2Icon } from 'lucide-react'
+import { CheckCircle2Icon, CopyIcon, PlayIcon, PlusIcon, RotateCcwIcon, Trash2Icon, XCircleIcon } from 'lucide-react'
+import { useState } from 'react'
 import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import { FormField } from '@/components/form-field'
@@ -13,8 +14,8 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useApiMutation } from '@/hooks/use-api-mutation'
 import { useConfirm } from '@/hooks/use-confirm'
-import { api } from '@/lib/api'
-import type { SiteGatewayState, UpdateSiteGatewayRequest } from '@/lib/api-types'
+import { api, ApiError } from '@/lib/api'
+import type { SiteGatewayState, TestSiteGatewayTargetResponse, UpdateSiteGatewayRequest } from '@/lib/api-types'
 import { keys } from '@/lib/queries'
 import {
   collectionQualityOptions,
@@ -28,6 +29,7 @@ import {
   MAX_COLLECTIONS,
   MAX_FM_REFRESH,
   MIN_FM_REFRESH,
+  parseCollectionLink,
   siteGatewaySchema,
   stateToFormValues,
   type GatewayCollectionType,
@@ -57,6 +59,8 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
   const rateLimitEnabled = useWatch({ control: form.control, name: 'rateLimitEnabled' })
   const fmEnabled = useWatch({ control: form.control, name: 'fmEnabled' })
   const watchedCollections = useWatch({ control: form.control, name: 'collections' })
+  const [probingKey, setProbingKey] = useState<string | null>(null)
+  const [probeResults, setProbeResults] = useState<Record<string, TestSiteGatewayTargetResponse>>({})
 
   const save = useApiMutation({
     mutationFn: (body: UpdateSiteGatewayRequest) => api.put<SiteGatewayState>('/site-gateway', body),
@@ -112,6 +116,28 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
   async function copyFMUrl(server: GatewayServer) {
     const url = `${state.publicBase}/api?server=${server}&type=fm`
     await copyText(url, '已复制公开 FM 调用地址')
+  }
+
+  async function probeTarget(probeKey: string, server: GatewayServer, type: 'playlist' | 'album' | 'fm', id = '') {
+    const cleanID = id.trim()
+    if (type !== 'fm' && !cleanID) {
+      toast.error('请先填写歌单或专辑 ID')
+      return
+    }
+    setProbingKey(probeKey)
+    try {
+      const res = await api.post<TestSiteGatewayTargetResponse>('/site-gateway/test', {
+        server,
+        type,
+        ...(type === 'fm' ? {} : { id: cleanID }),
+      })
+      setProbeResults(prev => ({ ...prev, [probeKey]: res }))
+    } catch (error) {
+      const msg = error instanceof ApiError ? error.message : '探测请求失败，请稍后重试'
+      setProbeResults(prev => ({ ...prev, [probeKey]: { ok: false, trackCount: 0, latencyMs: 0, error: msg } }))
+    } finally {
+      setProbingKey(current => (current === probeKey ? null : current))
+    }
   }
 
   const rootCollectionError = form.formState.errors.collections?.root?.message ?? form.formState.errors.collections?.message
@@ -254,8 +280,35 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                             <Input
                               {...field}
                               id={`collection-id-${index}`}
-                              placeholder="例如：123456789"
+                              placeholder="填写 ID 或粘贴网易云/QQ 链接"
                               aria-invalid={Boolean(idError)}
+                              onPaste={event => {
+                                const pasted = event.clipboardData.getData('text')
+                                const extracted = parseCollectionLink(pasted)
+                                if (!extracted) return
+                                event.preventDefault()
+                                form.setValue(`collections.${index}.server`, extracted.server, { shouldDirty: true })
+                                form.setValue(`collections.${index}.type`, extracted.type, { shouldDirty: true })
+                                const curQuality = form.getValues(`collections.${index}.quality`)
+                                if (curQuality && !isQualityValidForServer(extracted.server, curQuality)) {
+                                  form.setValue(`collections.${index}.quality`, '', { shouldDirty: true })
+                                }
+                                field.onChange(extracted.id)
+                                toast.success(`已自动提取${extracted.server === 'netease' ? '网易云' : 'QQ 音乐'}${extracted.type === 'album' ? '专辑' : '歌单'} ID：${extracted.id}`)
+                              }}
+                              onBlur={event => {
+                                field.onBlur()
+                                const extracted = parseCollectionLink(event.target.value)
+                                if (!extracted) return
+                                form.setValue(`collections.${index}.server`, extracted.server, { shouldDirty: true })
+                                form.setValue(`collections.${index}.type`, extracted.type, { shouldDirty: true })
+                                const curQuality = form.getValues(`collections.${index}.quality`)
+                                if (curQuality && !isQualityValidForServer(extracted.server, curQuality)) {
+                                  form.setValue(`collections.${index}.quality`, '', { shouldDirty: true })
+                                }
+                                field.onChange(extracted.id)
+                                toast.success(`已自动提取${extracted.server === 'netease' ? '网易云' : 'QQ 音乐'}${extracted.type === 'album' ? '专辑' : '歌单'} ID：${extracted.id}`)
+                              }}
                             />
                           )}
                         />
@@ -288,6 +341,20 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                           type="button"
                           variant="outline"
                           size="icon"
+                          disabled={probingKey === row.id}
+                          title="在线探测连通性与曲目数"
+                          aria-label={`探测第 ${index + 1} 项连通性`}
+                          onClick={() => {
+                            const item = form.getValues(`collections.${index}`)
+                            void probeTarget(row.id, item.server, item.type, item.id)
+                          }}
+                        >
+                          {probingKey === row.id ? <Spinner /> : <PlayIcon />}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
                           title="复制公开 API 地址"
                           aria-label={`复制第 ${index + 1} 项调用地址`}
                           onClick={() => void copyCollectionUrl(index)}
@@ -307,6 +374,16 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                         </Button>
                       </div>
                     </div>
+                    {probeResults[row.id] && (
+                      <div className={`flex items-center gap-1.5 text-xs ${probeResults[row.id].ok ? 'text-success' : 'text-destructive'}`}>
+                        {probeResults[row.id].ok ? <CheckCircle2Icon className="size-3.5 shrink-0" /> : <XCircleIcon className="size-3.5 shrink-0" />}
+                        <span className="truncate">
+                          {probeResults[row.id].ok
+                            ? `连通正常 · ${probeResults[row.id].trackCount} 首${probeResults[row.id].sampleTitle ? `（示例：${probeResults[row.id].sampleTitle}）` : ''} · ${probeResults[row.id].latencyMs} ms`
+                            : probeResults[row.id].error || '探测失败'}
+                        </span>
+                      </div>
+                    )}
                     {rowError && <FieldError>{rowError}</FieldError>}
                   </div>
                 )
@@ -337,67 +414,68 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
             </FormField>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <div className="bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">网易云音乐 FM</div>
-                  <div className="text-muted-foreground truncate font-mono text-xs">/api?server=netease&amp;type=fm</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    title="复制网易云 FM 调用地址"
-                    aria-label="复制网易云 FM 调用地址"
-                    onClick={() => void copyFMUrl('netease')}
-                  >
-                    <CopyIcon />
-                  </Button>
-                  <Controller
-                    control={form.control}
-                    name="fmNetease"
-                    render={({ field }) => (
-                      <Switch
-                        aria-label="开放网易云音乐 FM"
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={!fmEnabled}
-                      />
+              {([
+                { server: 'netease', title: '网易云音乐 FM', switchLabel: '开放网易云音乐 FM', name: 'fmNetease' },
+                { server: 'tencent', title: 'QQ 音乐 FM', switchLabel: '开放 QQ 音乐 FM', name: 'fmTencent' },
+              ] as const).map(item => {
+                const probeKey = `fm:${item.server}`
+                const probe = probeResults[probeKey]
+                return (
+                  <div key={item.server} className="bg-muted/30 flex flex-col gap-2 rounded-lg border p-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium">{item.title}</div>
+                        <div className="text-muted-foreground truncate font-mono text-xs">/api?server={item.server}&amp;type=fm</div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          disabled={probingKey === probeKey}
+                          title={`探测 ${item.title} 连通性`}
+                          aria-label={`探测 ${item.title}`}
+                          onClick={() => void probeTarget(probeKey, item.server, 'fm')}
+                        >
+                          {probingKey === probeKey ? <Spinner /> : <PlayIcon />}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          title={`复制 ${item.title} 调用地址`}
+                          aria-label={`复制 ${item.title} 调用地址`}
+                          onClick={() => void copyFMUrl(item.server)}
+                        >
+                          <CopyIcon />
+                        </Button>
+                        <Controller
+                          control={form.control}
+                          name={item.name}
+                          render={({ field }) => (
+                            <Switch
+                              aria-label={item.switchLabel}
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                              disabled={!fmEnabled}
+                            />
+                          )}
+                        />
+                      </div>
+                    </div>
+                    {probe && (
+                      <div className={`flex items-center gap-1.5 text-xs ${probe.ok ? 'text-success' : 'text-destructive'}`}>
+                        {probe.ok ? <CheckCircle2Icon className="size-3.5 shrink-0" /> : <XCircleIcon className="size-3.5 shrink-0" />}
+                        <span className="truncate">
+                          {probe.ok
+                            ? `连通正常 · ${probe.trackCount} 首${probe.sampleTitle ? `（${probe.sampleTitle}）` : ''} · ${probe.latencyMs} ms`
+                            : probe.error || '探测失败'}
+                        </span>
+                      </div>
                     )}
-                  />
-                </div>
-              </div>
-
-              <div className="bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium">QQ 音乐 FM</div>
-                  <div className="text-muted-foreground truncate font-mono text-xs">/api?server=tencent&amp;type=fm</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="icon"
-                    title="复制 QQ 音乐 FM 调用地址"
-                    aria-label="复制 QQ 音乐 FM 调用地址"
-                    onClick={() => void copyFMUrl('tencent')}
-                  >
-                    <CopyIcon />
-                  </Button>
-                  <Controller
-                    control={form.control}
-                    name="fmTencent"
-                    render={({ field }) => (
-                      <Switch
-                        aria-label="开放 QQ 音乐 FM"
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                        disabled={!fmEnabled}
-                      />
-                    )}
-                  />
-                </div>
-              </div>
+                  </div>
+                )
+              })}
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">

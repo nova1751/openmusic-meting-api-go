@@ -63,6 +63,7 @@ export const queries = {
         queryClient.setQueryData(keys.tokens, data.tokens, { updatedAt })
         queryClient.setQueryData(keys.users, data.users, { updatedAt })
         queryClient.setQueryData(keys.twoFactor, data.twoFactor, { updatedAt })
+        queryClient.setQueryData(keys.siteGateway, data.siteGateway, { updatedAt })
         return data
       },
       staleTime: Infinity,

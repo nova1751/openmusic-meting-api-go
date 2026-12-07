@@ -60,6 +60,8 @@ function renderPanel(initial: SiteGatewayState = FILE_STATE) {
       current = FILE_STATE
       return json(200, current)
     },
+    'POST /admin/api/site-gateway/test': () =>
+      json(200, { ok: true, trackCount: 24, sampleTitle: '晴天 - 周杰伦', latencyMs: 88 }),
   })
 
   const Wrapper = wrapperFor(createTestQueryClient())
@@ -137,6 +139,23 @@ describe('SiteGatewayPanel', () => {
       refreshMinutes: 20,
       quality: '',
     })
+  })
+
+  it('extracts platform, type, and id from pasted share links and probes connectivity live', async () => {
+    const { puts, user } = renderPanel()
+    const firstId = await screen.findByLabelText('歌单 / 专辑 ID')
+    await user.clear(firstId)
+    await user.click(firstId)
+    await user.paste('https://y.qq.com/n/ryqq/playlist/9030453907')
+
+    expect(firstId).toHaveValue('9030453907')
+
+    await user.click(screen.getByRole('button', { name: '探测第 1 项连通性' }))
+    expect(await screen.findByText(/连通正常 · 24 首（示例：晴天 - 周杰伦） · 88 ms/)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '保存并热生效' }))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].collections[0]).toEqual({ server: 'tencent', type: 'playlist', id: '9030453907', quality: 'standard' })
   })
 
   it('resets database override back to file configuration after confirmation', async () => {

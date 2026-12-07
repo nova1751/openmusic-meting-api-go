@@ -342,6 +342,20 @@ func TestReadThroughCacheCoalescesPublicLookupsAndSkipsPrivateOrEphemeral(t *tes
 		t.Fatalf("expected fresh fetch after expiry, calls=%d code=%d", catalogCalls.Load(), fresh.Code)
 	}
 
+	// 3b. Account generation bump immediately invalidates cached entries without waiting for TTL.
+	var acctGen atomic.Uint64
+	acctGen.Store(1)
+	app.AccountsVersion = acctGen.Load
+	v1 := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=42", "", true)
+	if v1.Code != http.StatusOK || catalogCalls.Load() != 3 {
+		t.Fatalf("expected fresh fetch on version 1, calls=%d code=%d", catalogCalls.Load(), v1.Code)
+	}
+	acctGen.Store(2)
+	v2 := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=42", "", true)
+	if v2.Code != http.StatusOK || catalogCalls.Load() != 4 {
+		t.Fatalf("expected immediate invalidation on version 2, calls=%d code=%d", catalogCalls.Load(), v2.Code)
+	}
+
 	// 4. type=url, type=fm, X-OpenMusic-Cookie, and upstream errors are NEVER cached.
 	for range 2 {
 		if res := request(t, app, http.MethodGet, "/api?type=url&id=100", "", true); res.Code != 200 {

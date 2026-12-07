@@ -3,6 +3,7 @@ import {
   ActivityIcon,
   ArrowRightIcon,
   CircleAlertIcon,
+  GlobeIcon,
   KeyRoundIcon,
   LayersIcon,
   MusicIcon,
@@ -53,6 +54,7 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
   const tokens = useQuery(queries.tokens())
   const users = useQuery(queries.users())
   const twoFactor = useQuery(queries.twoFactor())
+  const siteGateway = useQuery(queries.siteGateway())
 
   const checkNow = useApiMutation({
     mutationFn: () => api.post('/monitor/check'),
@@ -269,34 +271,68 @@ export function OverviewPanel({ onNavigate }: OverviewPanelProps) {
           </CardContent>
         </Card>
 
-        <Card className="self-start">
-          <CardHeader>
-            <CardTitle>快捷操作</CardTitle>
-            <CardDescription>常用运维入口</CardDescription>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <Button variant="outline" className="justify-start" onClick={() => onNavigate('accounts')}>
-              <MusicIcon />
-              管理音源账号与扫码
-            </Button>
-            <Button variant="outline" className="justify-start" onClick={() => checkNow.mutate()} disabled={checking}>
-              {checking ? <Spinner /> : <PlayIcon />}
-              立即检查全部账号
-            </Button>
-            <Button variant="outline" className="justify-start" onClick={() => onNavigate('tokens')}>
-              <KeyRoundIcon />
-              管理 API Token
-            </Button>
-            <Button variant="outline" className="justify-start" onClick={() => onNavigate('settings')}>
-              <SettingsIcon />
-              服务设置与数据备份
-            </Button>
-            <Button variant="outline" className="justify-start" onClick={() => onNavigate('security')}>
-              <ShieldCheckIcon />
-              修改用户名、密码与 2FA
-            </Button>
-          </CardContent>
-        </Card>
+        <div className="flex flex-col gap-6 self-start">
+          <Card>
+            <CardHeader>
+              <CardTitle>站点网关</CardTitle>
+              <CardDescription>
+                {siteGateway.data?.requireSecret ? '边缘密钥模式（Worker）' : '单 VPS 直连模式'}
+              </CardDescription>
+              <CardAction>
+                <StatusBadge tone={siteGateway.data?.listening ? 'success' : 'neutral'}>
+                  {siteGateway.isPending ? '—' : siteGateway.data?.listening ? '运行中' : '未启用'}
+                </StatusBadge>
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3 text-xs">
+              <div className="text-muted-foreground tabular-nums">
+                {siteGateway.isPending ? (
+                  <Skeleton className="h-4 w-36" />
+                ) : siteGateway.data?.config ? (
+                  `白名单 ${siteGateway.data.config.collections.length} 个歌单 · ${siteGateway.data.config.origins.length} 个来源${siteGateway.data.config.fm?.enabled ? ' · FM 已开' : ''}`
+                ) : (
+                  '尚未配置公开白名单'
+                )}
+              </div>
+              <Button variant="outline" size="sm" className="justify-between" onClick={() => onNavigate('site-gateway')}>
+                <span className="flex items-center gap-2">
+                  <GlobeIcon className="size-4" />
+                  管理站点网关与白名单
+                </span>
+                <ArrowRightIcon />
+              </Button>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>快捷操作</CardTitle>
+              <CardDescription>常用运维入口</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2">
+              <Button variant="outline" className="justify-start" onClick={() => onNavigate('accounts')}>
+                <MusicIcon />
+                管理音源账号与扫码
+              </Button>
+              <Button variant="outline" className="justify-start" onClick={() => checkNow.mutate()} disabled={checking}>
+                {checking ? <Spinner /> : <PlayIcon />}
+                立即检查全部账号
+              </Button>
+              <Button variant="outline" className="justify-start" onClick={() => onNavigate('tokens')}>
+                <KeyRoundIcon />
+                管理 API Token
+              </Button>
+              <Button variant="outline" className="justify-start" onClick={() => onNavigate('settings')}>
+                <SettingsIcon />
+                服务设置与数据备份
+              </Button>
+              <Button variant="outline" className="justify-start" onClick={() => onNavigate('security')}>
+                <ShieldCheckIcon />
+                修改用户名、密码与 2FA
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
       </div>
     </div>
   )

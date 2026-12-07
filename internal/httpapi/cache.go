@@ -25,6 +25,7 @@ type cachedResult struct {
 	result  music.Result
 	expires time.Time
 	size    int
+	version uint64
 }
 
 type lookupCache struct {
@@ -109,17 +110,17 @@ func estimateResultSize(r music.Result) int {
 	return size
 }
 
-func (c *lookupCache) get(key string) (music.Result, bool) {
+func (c *lookupCache) get(key string, version uint64) (music.Result, bool) {
 	c.mu.RLock()
 	entry, ok := c.entries[key]
 	c.mu.RUnlock()
-	if !ok || !c.currentTime().Before(entry.expires) {
+	if !ok || entry.version != version || !c.currentTime().Before(entry.expires) {
 		return music.Result{}, false
 	}
 	return entry.result, true
 }
 
-func (c *lookupCache) set(key string, res music.Result, ttl time.Duration) {
+func (c *lookupCache) set(key string, version uint64, res music.Result, ttl time.Duration) {
 	size := estimateResultSize(res)
 	maxEntries, maxBytes := c.limits()
 	if size > lookupCacheMaxEntryBytes || size > maxBytes {
@@ -140,7 +141,7 @@ func (c *lookupCache) set(key string, res music.Result, ttl time.Duration) {
 	}
 	if overLimit() {
 		for k, v := range c.entries {
-			if !now.Before(v.expires) {
+			if v.version != version || !now.Before(v.expires) {
 				c.totalBytes -= v.size
 				delete(c.entries, k)
 			}
@@ -166,21 +167,25 @@ func (c *lookupCache) set(key string, res music.Result, ttl time.Duration) {
 			}
 		}
 	}
-	c.entries[key] = cachedResult{result: res, expires: now.Add(ttl), size: size}
+	c.entries[key] = cachedResult{result: res, expires: now.Add(ttl), size: size, version: version}
 	c.totalBytes += size
 }
 
-func (c *lookupCache) getOrLoad(ctx context.Context, timeout time.Duration, key string, ttl time.Duration, load func(context.Context) (music.Result, error)) (music.Result, error) {
-	if cached, ok := c.get(key); ok {
+func (c *lookupCache) getOrLoad(ctx context.Context, timeout time.Duration, key string, version uint64, ttl time.Duration, load func(context.Context) (music.Result, error)) (music.Result, error) {
+	if cached, ok := c.get(key, version); ok {
 		return cached, nil
 	}
 	if timeout <= 0 {
 		timeout = 45 * time.Second
 	}
+	flightKey := key
+	if version != 0 {
+		flightKey = strconv.FormatUint(version, 36) + "\x00" + key
+	}
 	// Detached bounded timeout ensures caller-1 cancellation does not poison
 	// coalesced waiters sharing the same singleflight lookup.
-	ch := c.group.DoChan(key, func() (any, error) {
-		if cached, ok := c.get(key); ok {
+	ch := c.group.DoChan(flightKey, func() (any, error) {
+		if cached, ok := c.get(key, version); ok {
 			return cached, nil
 		}
 		fetchCtx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -189,7 +194,7 @@ func (c *lookupCache) getOrLoad(ctx context.Context, timeout time.Duration, key 
 		if err != nil {
 			return music.Result{}, err
 		}
-		c.set(key, res, ttl)
+		c.set(key, version, res, ttl)
 		return res, nil
 	})
 	select {

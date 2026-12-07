@@ -356,6 +356,20 @@ type UpdateSiteGatewayRequest struct {
 	FM              SiteGatewayFM           `json:"fm"`
 }
 
+type TestSiteGatewayTargetRequest struct {
+	Server string `json:"server" tstype:"'netease' | 'tencent'"`
+	Type   string `json:"type" tstype:"'playlist' | 'album' | 'fm'"`
+	ID     string `json:"id,omitempty"`
+}
+
+type TestSiteGatewayTargetResponse struct {
+	OK          bool   `json:"ok"`
+	TrackCount  int    `json:"trackCount"`
+	SampleTitle string `json:"sampleTitle,omitempty"`
+	LatencyMs   int64  `json:"latencyMs"`
+	Error       string `json:"error,omitempty"`
+}
+
 // Overview aggregates the admin dashboard bootstrap payload into one round-trip.
 type OverviewResponse struct {
 	Accounts      []Account          `json:"accounts"`
@@ -366,4 +380,5 @@ type OverviewResponse struct {
 	Tokens        []Token            `json:"tokens"`
 	Users         []User             `json:"users"`
 	TwoFactor     TwoFactorStatus    `json:"twoFactor"`
+	SiteGateway   SiteGatewayState   `json:"siteGateway"`
 }

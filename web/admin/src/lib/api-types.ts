@@ -299,6 +299,18 @@ export interface UpdateSiteGatewayRequest {
   rateLimit: SiteGatewayRateLimit;
   fm: SiteGatewayFM;
 }
+export interface TestSiteGatewayTargetRequest {
+  server: 'netease' | 'tencent';
+  type: 'playlist' | 'album' | 'fm';
+  id?: string;
+}
+export interface TestSiteGatewayTargetResponse {
+  ok: boolean;
+  trackCount: number /* int */;
+  sampleTitle?: string;
+  latencyMs: number /* int64 */;
+  error?: string;
+}
 /**
  * Overview aggregates the admin dashboard bootstrap payload into one round-trip.
  */
@@ -311,4 +323,5 @@ export interface OverviewResponse {
   tokens: Token[];
   users: User[];
   twoFactor: TwoFactorStatus;
+  siteGateway: SiteGatewayState;
 }
