@@ -73,7 +73,9 @@ export function SiteGatewayPanel() {
           <div className="flex flex-col gap-1.5">
             <span className="text-muted-foreground text-xs">白名单规模</span>
             <span className="text-sm font-medium tabular-nums">
-              {data.config ? `${data.config.collections.length} 个歌单 · ${data.config.origins.length} 个来源` : '未配置'}
+              {data.config
+                ? `${data.config.collections.length} 个歌单 · ${data.config.origins.length} 个来源${data.config.fm?.enabled ? ` · FM 已开` : ''}`
+                : '未配置'}
             </span>
           </div>
         </CardContent>

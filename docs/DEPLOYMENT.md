@@ -72,7 +72,15 @@ const audio = new Audio(tracks[0].url) // server resolves & 302 redirects cleanl
 await audio.play()
 ```
 
-### 2. Fetch structured JSON lyrics (when `"allowJSONLyrics": true`)
+### 2. Fetch shared public FM recommendations (when `"fm.enabled": true`)
+
+```js
+const fmTracks = await fetch(`${BASE}?server=netease&type=fm`).then(r => r.json())
+// Shared across all visitors and refreshed upstream at most once per refreshMinutes (default 15m).
+// Only tracks from the active FM pool (and configured collections) are playable via type=url/lrc/pic.
+```
+
+### 3. Fetch structured JSON lyrics (when `"allowJSONLyrics": true`)
 
 ```js
 const res = await fetch(`${BASE}?server=netease&type=lrc&id=${trackId}&format=json`)

@@ -25,6 +25,7 @@ const FILE_STATE: SiteGatewayState = {
     allowJSONLyrics: false,
     clientIPHeader: 'Cf-Connecting-Ip',
     rateLimit: { requestsPerMinute: 180, burst: 45, disabled: false },
+    fm: { enabled: false, servers: [], refreshMinutes: 15, quality: '' },
   },
 }
 
@@ -49,6 +50,7 @@ function renderPanel(initial: SiteGatewayState = FILE_STATE) {
           allowJSONLyrics: body.allowJSONLyrics,
           clientIPHeader: current.clientIPHeaderFromEnv ? 'Cf-Connecting-Ip' : body.clientIPHeader,
           rateLimit: body.rateLimit,
+          fm: body.fm,
         },
       }
       return json(200, current)
@@ -100,6 +102,7 @@ describe('SiteGatewayPanel', () => {
       allowJSONLyrics: false,
       clientIPHeader: '',
       rateLimit: { disabled: false, requestsPerMinute: 180, burst: 45 },
+      fm: { enabled: false, servers: [], refreshMinutes: 15, quality: '' },
       collections: [
         { server: 'netease', type: 'playlist', id: '111', quality: 'standard' },
         { server: 'netease', type: 'playlist', id: '222' },
@@ -116,6 +119,24 @@ describe('SiteGatewayPanel', () => {
 
     expect(await screen.findByText(/必须是完整 HTTPS Origin/)).toBeInTheDocument()
     expect(puts).toHaveLength(0)
+  })
+
+  it('enables shared public FM pool and saves selected platform and refresh interval', async () => {
+    const { puts, user } = renderPanel()
+    await user.click(await screen.findByRole('switch', { name: '启用公开共享 FM 池' }))
+    await user.click(screen.getByRole('switch', { name: '开放网易云音乐 FM' }))
+    const refresh = screen.getByLabelText('共享池刷新间隔（分钟）')
+    await user.clear(refresh)
+    await user.type(refresh, '20')
+    await user.click(screen.getByRole('button', { name: '保存并热生效' }))
+
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0].fm).toEqual({
+      enabled: true,
+      servers: ['netease'],
+      refreshMinutes: 20,
+      quality: '',
+    })
   })
 
   it('resets database override back to file configuration after confirmation', async () => {

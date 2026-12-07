@@ -55,6 +55,13 @@ type RateLimitConfig struct {
 	Disabled          bool `json:"disabled,omitempty"`
 }
 
+type FMConfig struct {
+	Enabled        bool     `json:"enabled"`
+	Servers        []string `json:"servers,omitempty"`
+	RefreshMinutes int      `json:"refreshMinutes,omitempty"`
+	Quality        string   `json:"quality,omitempty"`
+}
+
 type Config struct {
 	PublicBase      string           `json:"publicBase"`
 	Origins         []string         `json:"origins"`
@@ -63,6 +70,7 @@ type Config struct {
 	AllowJSONLyrics bool             `json:"allowJSONLyrics,omitempty"`
 	ClientIPHeader  string           `json:"clientIPHeader,omitempty"`
 	RateLimit       *RateLimitConfig `json:"rateLimit,omitempty"`
+	FM              *FMConfig        `json:"fm,omitempty"`
 }
 
 type collectionData struct {
@@ -109,6 +117,13 @@ type Gateway struct {
 	limitPerMinStr      string
 	assetCacheControl   string
 
+	fmEnabled  bool
+	fmServers  map[string]bool
+	fmOrder    []string
+	fmQuality  string
+	fmFreshTTL time.Duration
+	fmStaleTTL time.Duration
+
 	now                func() time.Time
 	collectionFreshTTL time.Duration
 	collectionStaleTTL time.Duration
@@ -117,6 +132,7 @@ type Gateway struct {
 	urlFreshTTL        time.Duration
 
 	collectionsCache *swrCache[collectionData]
+	fmCache          *swrCache[collectionData]
 	assetsCache      *swrCache[assetData]
 
 	bgMu      sync.Mutex
@@ -159,6 +175,9 @@ const (
 	MaxRateLimitSetting       = maxRateLimitSetting
 	MaxOrigins                = 64
 	MaxCollections            = 32
+	DefaultFMRefreshMinutes   = 15
+	MinFMRefreshMinutes       = 5
+	MaxFMRefreshMinutes       = 120
 )
 
 // NormalizeConfig validates cfg and returns a canonical copy safe to persist
@@ -168,8 +187,9 @@ func NormalizeConfig(cfg Config) (Config, error) {
 	if err != nil {
 		return Config{}, errors.New("invalid site gateway public base")
 	}
+	fmEnabled := cfg.FM != nil && cfg.FM.Enabled
 	if len(cfg.Origins) == 0 || len(cfg.Origins) > MaxOrigins ||
-		len(cfg.Collections) == 0 || len(cfg.Collections) > MaxCollections {
+		len(cfg.Collections) > MaxCollections || (!fmEnabled && len(cfg.Collections) == 0) {
 		return Config{}, errors.New("incomplete site gateway configuration")
 	}
 	clientIPHeader := strings.TrimSpace(cfg.ClientIPHeader)
@@ -223,6 +243,49 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		seenCollections[key] = true
 		collections[i] = c
 	}
+	var fmCfg *FMConfig
+	if cfg.FM != nil {
+		refresh := cfg.FM.RefreshMinutes
+		if refresh == 0 {
+			refresh = DefaultFMRefreshMinutes
+		}
+		if refresh < MinFMRefreshMinutes || refresh > MaxFMRefreshMinutes {
+			return Config{}, errors.New("invalid site gateway fm refreshMinutes")
+		}
+		fmQuality := strings.ToLower(strings.TrimSpace(cfg.FM.Quality))
+		servers := make([]string, 0, len(cfg.FM.Servers))
+		seenServers := make(map[string]bool, len(cfg.FM.Servers))
+		for _, rawServer := range cfg.FM.Servers {
+			s := strings.ToLower(strings.TrimSpace(rawServer))
+			if s != "netease" && s != "tencent" {
+				return Config{}, errors.New("invalid site gateway fm server")
+			}
+			if !seenServers[s] {
+				seenServers[s] = true
+				servers = append(servers, s)
+			}
+		}
+		if cfg.FM.Enabled {
+			if len(servers) == 0 {
+				return Config{}, errors.New("invalid site gateway fm servers")
+			}
+			for _, s := range servers {
+				if fmQuality != "" {
+					if !music.ValidQuality(s, fmQuality) {
+						return Config{}, errors.New("invalid site gateway fm quality")
+					}
+				} else if defaultQuality != "" && !music.ValidQuality(s, defaultQuality) {
+					return Config{}, errors.New("invalid site gateway defaultQuality")
+				}
+			}
+		}
+		fmCfg = &FMConfig{
+			Enabled:        cfg.FM.Enabled,
+			Servers:        servers,
+			RefreshMinutes: refresh,
+			Quality:        fmQuality,
+		}
+	}
 	return Config{
 		PublicBase:      base.String(),
 		Origins:         origins,
@@ -231,6 +294,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		AllowJSONLyrics: cfg.AllowJSONLyrics,
 		ClientIPHeader:  clientIPHeader,
 		RateLimit:       rateLimit,
+		FM:              fmCfg,
 	}, nil
 }
 
@@ -278,7 +342,19 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 	}
 	nowFn := func() time.Time { return g.now() }
 	g.collectionsCache = newSWRCache[collectionData](0, 0, nil, nowFn, g.startBackground)
+	g.fmCache = newSWRCache[collectionData](0, 0, nil, nowFn, g.startBackground)
 	g.assetsCache = newSWRCache[assetData](defaultMaxAssets, defaultMaxAssetBytes, assetData.size, nowFn, g.startBackground)
+	if norm.FM != nil && norm.FM.Enabled {
+		g.fmEnabled = true
+		g.fmServers = make(map[string]bool, len(norm.FM.Servers))
+		g.fmOrder = append([]string(nil), norm.FM.Servers...)
+		for _, s := range norm.FM.Servers {
+			g.fmServers[s] = true
+		}
+		g.fmQuality = norm.FM.Quality
+		g.fmFreshTTL = time.Duration(norm.FM.RefreshMinutes) * time.Minute
+		g.fmStaleTTL = g.fmFreshTTL * 2
+	}
 	if g.requireSecret {
 		g.secret = sha256.Sum256([]byte(secret))
 	}
@@ -327,6 +403,15 @@ func (g *Gateway) Warm(ctx context.Context) {
 			defer cancel()
 			_, _ = g.load(warmCtx, collection)
 		})
+	}
+	if g.fmEnabled {
+		for _, server := range g.fmOrder {
+			wg.Go(func() {
+				warmCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				defer cancel()
+				_, _ = g.loadFM(warmCtx, server)
+			})
+		}
 	}
 	wg.Wait()
 	<-ctx.Done()
@@ -443,7 +528,40 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 	if err != nil || response.status != http.StatusOK {
 		return collectionData{}, errors.New("music collection unavailable")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(response.body.Bytes()))
+	effectiveQuality := c.Quality
+	if effectiveQuality == "" {
+		effectiveQuality = g.defaultQuality
+	}
+	return g.buildCollectionData(response.body.Bytes(), c.Server, effectiveQuality)
+}
+
+func (g *Gateway) loadFM(ctx context.Context, server string) (collectionData, error) {
+	return g.fmCache.load(ctx, "fm:"+server, 20*time.Second, 15*time.Second, func(fetchCtx context.Context) (swrResult[collectionData], error) {
+		q := url.Values{"server": {server}, "type": {"fm"}}
+		response, err := g.internal(fetchCtx, "/api?"+q.Encode())
+		if err != nil || response.status != http.StatusOK {
+			return swrResult[collectionData]{}, errors.New("music fm unavailable")
+		}
+		effectiveQuality := g.fmQuality
+		if effectiveQuality == "" {
+			effectiveQuality = g.defaultQuality
+		}
+		data, err := g.buildCollectionData(response.body.Bytes(), server, effectiveQuality)
+		if err != nil {
+			return swrResult[collectionData]{}, err
+		}
+		now := g.now()
+		return swrResult[collectionData]{
+			value:      data,
+			freshUntil: now.Add(g.fmFreshTTL),
+			staleUntil: now.Add(g.fmStaleTTL),
+			cacheable:  true,
+		}, nil
+	})
+}
+
+func (g *Gateway) buildCollectionData(body []byte, server, effectiveQuality string) (collectionData, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.UseNumber()
 	var tracks []map[string]any
 	if decoder.Decode(&tracks) != nil || tracks == nil || len(tracks) > 3000 {
@@ -451,10 +569,6 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 	}
 	allowed := make(map[string]bool)
 	urlQuality := make(map[string]string)
-	effectiveQuality := c.Quality
-	if effectiveQuality == "" {
-		effectiveQuality = g.defaultQuality
-	}
 	filtered := make([]map[string]any, 0, len(tracks))
 	for _, track := range tracks {
 		if track == nil {
@@ -467,7 +581,7 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 				value = typed
 			case json.Number:
 				if _, err := strconv.ParseUint(string(typed), 10, 64); err == nil {
-					value = g.apiURL(c.Server, kind, string(typed))
+					value = g.apiURL(server, kind, string(typed))
 				}
 			}
 			if value == "" || strings.HasPrefix(value, "@") {
@@ -483,7 +597,7 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 			if parsed.Scheme == g.base.Scheme && strings.EqualFold(parsed.Host, g.base.Host) && parsed.Path == "/api" {
 				q := parsed.Query()
 				id := q.Get("id")
-				if q.Get("server") != c.Server || q.Get("type") != kind || id == "" || len(id) > 256 {
+				if q.Get("server") != server || q.Get("type") != kind || id == "" || len(id) > 256 {
 					track[kind] = ""
 					continue
 				}
@@ -491,7 +605,7 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 				if kind == "url" && effectiveQuality != "" {
 					urlQuality[id] = effectiveQuality
 				}
-				track[kind] = g.apiURL(c.Server, kind, id)
+				track[kind] = g.apiURL(server, kind, id)
 			} else if parsed.Scheme == "https" && parsed.Host != "" && parsed.User == nil {
 				track[kind] = parsed.String()
 			} else {
@@ -525,10 +639,14 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 	}, nil
 }
 
-func (g *Gateway) loadAsset(ctx context.Context, server, kind, variant, id string) (assetData, error) {
-	key := assetKey(server, kind, variant, id)
+func (g *Gateway) loadAsset(ctx context.Context, server, kind, variant, id string, fromFM bool) (assetData, error) {
+	cacheVariant := variant
+	if fromFM && kind == "url" {
+		cacheVariant = "fm:" + variant
+	}
+	key := assetKey(server, kind, cacheVariant, id)
 	return g.assetsCache.load(ctx, key, 15*time.Second, 15*time.Second, func(fetchCtx context.Context) (swrResult[assetData], error) {
-		data, freshUntil, staleUntil, err := g.fetchAsset(fetchCtx, server, kind, variant, id)
+		data, freshUntil, staleUntil, err := g.fetchAsset(fetchCtx, server, kind, variant, id, fromFM)
 		if err != nil {
 			return swrResult[assetData]{}, err
 		}
@@ -541,12 +659,15 @@ func (g *Gateway) loadAsset(ctx context.Context, server, kind, variant, id strin
 	})
 }
 
-func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id string) (assetData, time.Time, time.Time, error) {
+func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id string, fromFM bool) (assetData, time.Time, time.Time, error) {
 	query := url.Values{"server": {server}, "type": {kind}, "id": {id}}
 	if kind == "url" {
 		query.Set("redirect", "1")
 		if variant != "" {
 			query.Set("quality", variant)
+		}
+		if fromFM {
+			query.Set("fm", "1")
 		}
 	} else if kind == "lrc" && variant == "json" {
 		query.Set("format", "json")
@@ -742,12 +863,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	server, kind, id, format, hasFormat, ok := parseGatewayQuery(r.URL.RawQuery, g.allowJSONLyrics)
-	if !ok || id == "" || len(id) > 256 {
+	if !ok || len(id) > 256 || (kind == "fm" && id != "") || (kind != "fm" && id == "") {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
 		return
 	}
 	if hasFormat && (!g.allowJSONLyrics || kind != "lrc" || format != "json") {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid lyric format parameter")
+		return
+	}
+	if kind == "fm" {
+		if !g.fmEnabled || !g.fmServers[server] {
+			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "FM not allowed")
+			return
+		}
+		data, err := g.loadFM(r.Context(), server)
+		if err != nil {
+			writeUpstreamError(w, r, err)
+			return
+		}
+		writeCollectionResponse(w, r, data)
 		return
 	}
 	if kind == "album" || kind == "playlist" {
@@ -761,39 +895,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeUpstreamError(w, r, err)
 			return
 		}
-		h.Set("Cache-Control", collectionCacheControl)
-		if len(data.gzipJSON) > 0 {
-			h.Set("Vary", "Origin, Accept-Encoding")
-		}
-		if data.etag != "" {
-			h.Set("ETag", data.etag)
-			if matchesETag(r.Header.Get("If-None-Match"), data.etag) {
-				w.WriteHeader(http.StatusNotModified)
-				return
-			}
-		}
-		h.Set("Content-Type", "application/json; charset=utf-8")
-		if len(data.gzipJSON) > 0 && providerhttp.AcceptsGzip(r) {
-			h.Set("Content-Encoding", "gzip")
-			h.Set("Content-Length", data.gzipLen)
-			w.WriteHeader(http.StatusOK)
-			if r.Method != http.MethodHead {
-				_, _ = w.Write(data.gzipJSON)
-			}
-			return
-		}
-		h.Set("Content-Length", data.rawLen)
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data.rawJSON)
-		}
+		writeCollectionResponse(w, r, data)
 		return
 	}
 	if kind != "url" && kind != "pic" && kind != "lrc" {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
 		return
 	}
-	permitted, failed := false, false
+	permitted, failed, fromFM := false, false, false
 	variant := ""
 	permKey := kind + ":" + id
 	for _, collection := range g.collectionsByServer[server] {
@@ -810,6 +919,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	if !permitted && g.fmEnabled && g.fmServers[server] {
+		data, err := g.loadFM(r.Context(), server)
+		if err != nil {
+			failed = true
+		} else if data.permitted[permKey] {
+			permitted = true
+			fromFM = true
+			if kind == "url" {
+				variant = data.urlQuality[id]
+			}
+		}
+	}
 	if !permitted {
 		if failed {
 			writeGatewayError(w, r, http.StatusBadGateway, "UPSTREAM_REQUEST_FAILED", "Music provider unavailable")
@@ -821,7 +942,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if kind == "lrc" && format == "json" {
 		variant = "json"
 	}
-	asset, err := g.loadAsset(r.Context(), server, kind, variant, id)
+	asset, err := g.loadAsset(r.Context(), server, kind, variant, id, fromFM)
 	if err != nil {
 		if err.Error() == "invalid media address" {
 			writeGatewayError(w, r, http.StatusBadGateway, "INVALID_MEDIA_ADDRESS", "Invalid media address")
@@ -874,6 +995,36 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(asset.status)
 	if r.Method != http.MethodHead && len(asset.rawBody) > 0 {
 		_, _ = w.Write(asset.rawBody)
+	}
+}
+
+func writeCollectionResponse(w http.ResponseWriter, r *http.Request, data collectionData) {
+	h := w.Header()
+	h.Set("Cache-Control", collectionCacheControl)
+	if len(data.gzipJSON) > 0 {
+		h.Set("Vary", "Origin, Accept-Encoding")
+	}
+	if data.etag != "" {
+		h.Set("ETag", data.etag)
+		if matchesETag(r.Header.Get("If-None-Match"), data.etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	if len(data.gzipJSON) > 0 && providerhttp.AcceptsGzip(r) {
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", data.gzipLen)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data.gzipJSON)
+		}
+		return
+	}
+	h.Set("Content-Length", data.rawLen)
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(data.rawJSON)
 	}
 }
 

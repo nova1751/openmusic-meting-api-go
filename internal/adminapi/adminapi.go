@@ -316,6 +316,13 @@ type SiteGatewayRateLimit struct {
 	Disabled          bool `json:"disabled"`
 }
 
+type SiteGatewayFM struct {
+	Enabled        bool     `json:"enabled"`
+	Servers        []string `json:"servers" tstype:"('netease' | 'tencent')[]"`
+	RefreshMinutes int      `json:"refreshMinutes"`
+	Quality        string   `json:"quality"`
+}
+
 type SiteGatewayConfig struct {
 	PublicBase      string                  `json:"publicBase"`
 	Origins         []string                `json:"origins"`
@@ -324,6 +331,7 @@ type SiteGatewayConfig struct {
 	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
 	ClientIPHeader  string                  `json:"clientIPHeader"`
 	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
+	FM              SiteGatewayFM           `json:"fm"`
 }
 
 type SiteGatewayState struct {
@@ -345,6 +353,7 @@ type UpdateSiteGatewayRequest struct {
 	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
 	ClientIPHeader  string                  `json:"clientIPHeader"`
 	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
+	FM              SiteGatewayFM           `json:"fm"`
 }
 
 // Overview aggregates the admin dashboard bootstrap payload into one round-trip.

@@ -24,6 +24,10 @@ func TestSiteGatewayAdminLifecycleAndHotReload(t *testing.T) {
 		case "222":
 			_, _ = w.Write([]byte(`[{"name":"DBTrack","url":"https://music.example/api?server=netease&type=url&id=2"}]`))
 		default:
+			if r.URL.Query().Get("type") == "fm" {
+				_, _ = w.Write([]byte(`[{"name":"FMTrack","url":"https://music.example/api?server=netease&type=url&id=901&fm=1"}]`))
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
@@ -87,6 +91,7 @@ func TestSiteGatewayAdminLifecycleAndHotReload(t *testing.T) {
 		ClientIPHeader:  "X-Ignored-Because-Env-Locked",
 		Collections:     []adminapi.SiteGatewayCollection{{Server: "netease", Type: "playlist", ID: "222", Quality: "standard"}},
 		RateLimit:       adminapi.SiteGatewayRateLimit{RequestsPerMinute: 240, Burst: 60},
+		FM:              adminapi.SiteGatewayFM{Enabled: true, Servers: []string{"netease"}, RefreshMinutes: 20, Quality: "standard"},
 	})
 	if put.Code != http.StatusOK {
 		t.Fatalf("PUT site-gateway = %d: %s", put.Code, put.Body.String())
@@ -121,6 +126,15 @@ func TestSiteGatewayAdminLifecycleAndHotReload(t *testing.T) {
 	reloader.ServeHTTP(recOld, reqOld)
 	if recOld.Code != http.StatusForbidden {
 		t.Fatalf("old playlist 111 = %d, want 403", recOld.Code)
+	}
+	// Shared FM endpoint is now live for netease and blocked for tencent.
+	reqFM := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=fm", nil)
+	reqFM.Header.Set("X-Music-Origin-Key", strings.Repeat("s", 32))
+	reqFM.Header.Set("Origin", "https://site.example")
+	recFM := httptest.NewRecorder()
+	reloader.ServeHTTP(recFM, reqFM)
+	if recFM.Code != http.StatusOK || !strings.Contains(recFM.Body.String(), "FMTrack") {
+		t.Fatalf("reloaded netease FM = %d: %s", recFM.Code, recFM.Body.String())
 	}
 
 	// Non-admin user cannot access or mutate site-gateway config.

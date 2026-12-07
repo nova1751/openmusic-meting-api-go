@@ -178,5 +178,10 @@ func cloneConfig(cfg Config) Config {
 		rl := *cfg.RateLimit
 		out.RateLimit = &rl
 	}
+	if cfg.FM != nil {
+		fm := *cfg.FM
+		fm.Servers = slices.Clone(cfg.FM.Servers)
+		out.FM = &fm
+	}
 	return out
 }

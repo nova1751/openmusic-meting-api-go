@@ -263,6 +263,12 @@ export interface SiteGatewayRateLimit {
   burst: number /* int */;
   disabled: boolean;
 }
+export interface SiteGatewayFM {
+  enabled: boolean;
+  servers: ('netease' | 'tencent')[];
+  refreshMinutes: number /* int */;
+  quality: string;
+}
 export interface SiteGatewayConfig {
   publicBase: string;
   origins: string[];
@@ -271,6 +277,7 @@ export interface SiteGatewayConfig {
   allowJSONLyrics: boolean;
   clientIPHeader: string;
   rateLimit: SiteGatewayRateLimit;
+  fm: SiteGatewayFM;
 }
 export interface SiteGatewayState {
   listening: boolean;
@@ -290,6 +297,7 @@ export interface UpdateSiteGatewayRequest {
   allowJSONLyrics: boolean;
   clientIPHeader: string;
   rateLimit: SiteGatewayRateLimit;
+  fm: SiteGatewayFM;
 }
 /**
  * Overview aggregates the admin dashboard bootstrap payload into one round-trip.

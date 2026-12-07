@@ -72,7 +72,15 @@ const audio = new Audio(tracks[0].url) // 网关自动 302 重定向至有效音
 await audio.play()
 ```
 
-### 2. 获取结构化 JSON 歌词（需开启 `"allowJSONLyrics": true`）
+### 2. 拉取公开共享 FM 漫游池（需在后台或配置中开启 `fm.enabled`）
+
+```js
+const fmTracks = await fetch(`${BASE}?server=netease&type=fm`).then(r => r.json())
+// 所有访客共享同一批缓存推荐，按 refreshMinutes（默认 15 分钟）最多回源上游 1 次；
+// 仅放行当前缓冲池及白名单歌单内的曲目音频、歌词与封面，陌生歌曲 ID 仍返回 403。
+```
+
+### 3. 获取结构化 JSON 歌词（需开启 `"allowJSONLyrics": true`）
 
 ```js
 const res = await fetch(`${BASE}?server=netease&type=lrc&id=${trackId}&format=json`)

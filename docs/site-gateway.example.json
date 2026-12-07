@@ -11,6 +11,11 @@
     "requestsPerMinute": 180,
     "burst": 45
   },
+  "fm": {
+    "enabled": false,
+    "servers": ["netease"],
+    "refreshMinutes": 15
+  },
   "collections": [
     {
       "server": "netease",

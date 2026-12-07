@@ -19,12 +19,15 @@ import { keys } from '@/lib/queries'
 import {
   collectionQualityOptions,
   DEFAULT_BURST,
+  DEFAULT_FM_REFRESH,
   DEFAULT_QUALITY_SENTINEL,
   DEFAULT_RPM,
   formValuesToRequest,
   GLOBAL_QUALITY_OPTIONS,
   isQualityValidForServer,
   MAX_COLLECTIONS,
+  MAX_FM_REFRESH,
+  MIN_FM_REFRESH,
   siteGatewaySchema,
   stateToFormValues,
   type GatewayCollectionType,
@@ -52,6 +55,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
     name: 'collections',
   })
   const rateLimitEnabled = useWatch({ control: form.control, name: 'rateLimitEnabled' })
+  const fmEnabled = useWatch({ control: form.control, name: 'fmEnabled' })
   const watchedCollections = useWatch({ control: form.control, name: 'collections' })
 
   const save = useApiMutation({
@@ -85,6 +89,15 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
     if (ok) resetToFile.mutate(undefined)
   }
 
+  async function copyText(text: string, successMessage: string) {
+    try {
+      await navigator.clipboard.writeText(text)
+      toast.success(successMessage)
+    } catch {
+      toast.error('复制失败，请手动复制地址')
+    }
+  }
+
   async function copyCollectionUrl(index: number) {
     const item = form.getValues(`collections.${index}`)
     const id = item.id.trim()
@@ -93,12 +106,12 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
       return
     }
     const url = `${state.publicBase}/api?server=${encodeURIComponent(item.server)}&type=${encodeURIComponent(item.type)}&id=${encodeURIComponent(id)}`
-    try {
-      await navigator.clipboard.writeText(url)
-      toast.success('已复制公开歌单调用地址')
-    } catch {
-      toast.error('复制失败，请手动复制地址')
-    }
+    await copyText(url, '已复制公开歌单调用地址')
+  }
+
+  async function copyFMUrl(server: GatewayServer) {
+    const url = `${state.publicBase}/api?server=${server}&type=fm`
+    await copyText(url, '已复制公开 FM 调用地址')
   }
 
   const rootCollectionError = form.formState.errors.collections?.root?.message ?? form.formState.errors.collections?.message
@@ -285,7 +298,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                           type="button"
                           variant="ghost"
                           size="icon"
-                          disabled={fields.length <= 1}
+                          disabled={fields.length <= 1 && !fmEnabled}
                           title="删除此项"
                           aria-label={`删除第 ${index + 1} 项`}
                           onClick={() => remove(index)}
@@ -299,6 +312,125 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                 )
               })}
               {rootCollectionError && <FieldError>{rootCollectionError}</FieldError>}
+            </div>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+
+      <Card className="min-w-0">
+        <CardHeader>
+          <CardTitle>公开共享 FM 漫游池（可选）</CardTitle>
+          <CardDescription>
+            默认关闭。开启后允许白名单来源请求 <code className="font-mono">/api?server=&lt;平台&gt;&amp;type=fm</code>，所有访客共享同一批缓存推荐，按周期最多回源上游 1 次，保护账号不被风控。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup>
+            <FormField
+              control={form.control}
+              name="fmEnabled"
+              label="启用公开共享 FM 池"
+              description="仅放行当前缓冲池内曲目的音频、封面与歌词，陌生歌曲 ID 仍会被拦截"
+              orientation="horizontal"
+            >
+              {field => <Switch id={field.id} checked={field.value} onCheckedChange={field.onChange} />}
+            </FormField>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">网易云音乐 FM</div>
+                  <div className="text-muted-foreground truncate font-mono text-xs">/api?server=netease&amp;type=fm</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    title="复制网易云 FM 调用地址"
+                    aria-label="复制网易云 FM 调用地址"
+                    onClick={() => void copyFMUrl('netease')}
+                  >
+                    <CopyIcon />
+                  </Button>
+                  <Controller
+                    control={form.control}
+                    name="fmNetease"
+                    render={({ field }) => (
+                      <Switch
+                        aria-label="开放网易云音乐 FM"
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={!fmEnabled}
+                      />
+                    )}
+                  />
+                </div>
+              </div>
+
+              <div className="bg-muted/30 flex items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium">QQ 音乐 FM</div>
+                  <div className="text-muted-foreground truncate font-mono text-xs">/api?server=tencent&amp;type=fm</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    title="复制 QQ 音乐 FM 调用地址"
+                    aria-label="复制 QQ 音乐 FM 调用地址"
+                    onClick={() => void copyFMUrl('tencent')}
+                  >
+                    <CopyIcon />
+                  </Button>
+                  <Controller
+                    control={form.control}
+                    name="fmTencent"
+                    render={({ field }) => (
+                      <Switch
+                        aria-label="开放 QQ 音乐 FM"
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                        disabled={!fmEnabled}
+                      />
+                    )}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <FormField
+                control={form.control}
+                name="fmRefreshMinutes"
+                label="共享池刷新间隔（分钟）"
+                description={`范围 ${MIN_FM_REFRESH}–${MAX_FM_REFRESH} 分钟，留空默认 ${DEFAULT_FM_REFRESH} 分钟`}
+              >
+                {field => <Input {...field} inputMode="numeric" disabled={!fmEnabled} />}
+              </FormField>
+
+              <FormField
+                control={form.control}
+                name="fmQuality"
+                label="FM 音质上限"
+                description="留空时跟随全局默认音质；跨平台建议使用标准、极高或无损"
+              >
+                {field => (
+                  <Select value={toSelectValue(field.value)} onValueChange={v => field.onChange(fromSelectValue(v))} disabled={!fmEnabled}>
+                    <SelectTrigger id={field.id} className="w-full">
+                      <SelectValue placeholder="跟随全局默认" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GLOBAL_QUALITY_OPTIONS.map(opt => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.value === DEFAULT_QUALITY_SENTINEL ? '跟随全局默认' : opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </FormField>
             </div>
           </FieldGroup>
         </CardContent>

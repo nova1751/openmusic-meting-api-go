@@ -7,6 +7,9 @@ export const MAX_COLLECTIONS = 32
 export const MAX_RATE_LIMIT = 100_000
 export const DEFAULT_RPM = 180
 export const DEFAULT_BURST = 45
+export const DEFAULT_FM_REFRESH = 15
+export const MIN_FM_REFRESH = 5
+export const MAX_FM_REFRESH = 120
 
 export type GatewayServer = 'netease' | 'tencent'
 export type GatewayCollectionType = 'playlist' | 'album'
@@ -107,6 +110,11 @@ const rateLimitNumberSchema = z.string().trim().refine(
   `请输入 0 至 ${MAX_RATE_LIMIT} 的整数`,
 )
 
+const fmRefreshSchema = z.string().trim().refine(
+  v => v === '' || (/^\d+$/.test(v) && Number(v) >= MIN_FM_REFRESH && Number(v) <= MAX_FM_REFRESH),
+  `请输入 ${MIN_FM_REFRESH} 至 ${MAX_FM_REFRESH} 分钟的整数`,
+)
+
 export const siteGatewaySchema = z.object({
   originsText: z.string(),
   defaultQuality: z.string(),
@@ -115,7 +123,12 @@ export const siteGatewaySchema = z.object({
   rateLimitEnabled: z.boolean(),
   requestsPerMinute: rateLimitNumberSchema,
   burst: rateLimitNumberSchema,
-  collections: z.array(collectionSchema).min(1, '请至少配置一个白名单歌单或专辑').max(MAX_COLLECTIONS, `最多配置 ${MAX_COLLECTIONS} 个白名单条目`),
+  fmEnabled: z.boolean(),
+  fmNetease: z.boolean(),
+  fmTencent: z.boolean(),
+  fmRefreshMinutes: fmRefreshSchema,
+  fmQuality: z.string(),
+  collections: z.array(collectionSchema).max(MAX_COLLECTIONS, `最多配置 ${MAX_COLLECTIONS} 个白名单条目`),
 }).superRefine((values, ctx) => {
   const origins = parseOriginsLines(values.originsText)
   if (origins.length === 0) {
@@ -131,6 +144,10 @@ export const siteGatewaySchema = z.object({
         message: `来源域名「${invalid}」不合法：必须是完整 HTTPS Origin，不能带结尾斜杠、路径或参数`,
       })
     }
+  }
+
+  if (values.collections.length === 0 && !values.fmEnabled) {
+    ctx.addIssue({ code: 'custom', path: ['collections'], message: '请至少配置一个白名单歌单或专辑，或启用公开共享 FM 池' })
   }
 
   const seen = new Set<string>()
@@ -151,6 +168,33 @@ export const siteGatewaySchema = z.object({
       })
     }
   })
+
+  if (values.fmEnabled) {
+    const fmServers: GatewayServer[] = []
+    if (values.fmNetease) fmServers.push('netease')
+    if (values.fmTencent) fmServers.push('tencent')
+    if (fmServers.length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['fmEnabled'], message: '启用公开共享 FM 池时，请至少选择一个音乐平台' })
+    }
+    const fmQuality = values.fmQuality.trim().toLowerCase()
+    for (const s of fmServers) {
+      if (fmQuality) {
+        if (!isQualityValidForServer(s, fmQuality)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['fmQuality'],
+            message: `共享 FM 音质「${fmQuality}」与所选平台不兼容（跨平台建议使用 standard、exhigh 或 lossless）`,
+          })
+        }
+      } else if (defaultQuality && !isQualityValidForServer(s, defaultQuality)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['defaultQuality'],
+          message: `全局默认音质「${defaultQuality}」与共享 FM 所选平台不兼容`,
+        })
+      }
+    }
+  }
 })
 
 export type SiteGatewayFormValues = z.infer<typeof siteGatewaySchema>
@@ -166,9 +210,15 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
       rateLimitEnabled: true,
       requestsPerMinute: String(DEFAULT_RPM),
       burst: String(DEFAULT_BURST),
+      fmEnabled: false,
+      fmNetease: true,
+      fmTencent: false,
+      fmRefreshMinutes: String(DEFAULT_FM_REFRESH),
+      fmQuality: '',
       collections: [{ server: 'netease', type: 'playlist', id: '', quality: '' }],
     }
   }
+  const fmServers = cfg.fm?.servers ?? []
   return {
     originsText: cfg.origins.join('\n'),
     defaultQuality: cfg.defaultQuality || '',
@@ -177,20 +227,27 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
     rateLimitEnabled: !cfg.rateLimit.disabled,
     requestsPerMinute: String(cfg.rateLimit.requestsPerMinute || DEFAULT_RPM),
     burst: String(cfg.rateLimit.burst || DEFAULT_BURST),
-    collections: cfg.collections.length > 0
-      ? cfg.collections.map(c => ({
-          server: c.server,
-          type: c.type,
-          id: c.id,
-          quality: c.quality ?? '',
-        }))
-      : [{ server: 'netease', type: 'playlist', id: '', quality: '' }],
+    fmEnabled: Boolean(cfg.fm?.enabled),
+    fmNetease: fmServers.includes('netease'),
+    fmTencent: fmServers.includes('tencent'),
+    fmRefreshMinutes: String(cfg.fm?.refreshMinutes || DEFAULT_FM_REFRESH),
+    fmQuality: cfg.fm?.quality || '',
+    collections: cfg.collections.map(c => ({
+      server: c.server,
+      type: c.type,
+      id: c.id,
+      quality: c.quality ?? '',
+    })),
   }
 }
 
 export function formValuesToRequest(values: SiteGatewayFormValues, clientIPHeaderLocked: boolean): UpdateSiteGatewayRequest {
   const rpm = values.requestsPerMinute.trim() === '' ? DEFAULT_RPM : Number(values.requestsPerMinute.trim())
   const burst = values.burst.trim() === '' ? DEFAULT_BURST : Number(values.burst.trim())
+  const fmRefresh = values.fmRefreshMinutes.trim() === '' ? DEFAULT_FM_REFRESH : Number(values.fmRefreshMinutes.trim())
+  const fmServers: GatewayServer[] = []
+  if (values.fmNetease) fmServers.push('netease')
+  if (values.fmTencent) fmServers.push('tencent')
   return {
     origins: parseOriginsLines(values.originsText),
     defaultQuality: values.defaultQuality.trim().toLowerCase(),
@@ -200,6 +257,12 @@ export function formValuesToRequest(values: SiteGatewayFormValues, clientIPHeade
       disabled: !values.rateLimitEnabled,
       requestsPerMinute: rpm,
       burst,
+    },
+    fm: {
+      enabled: values.fmEnabled,
+      servers: fmServers,
+      refreshMinutes: fmRefresh,
+      quality: values.fmQuality.trim().toLowerCase(),
     },
     collections: values.collections.map(c => ({
       server: c.server,

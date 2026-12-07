@@ -101,6 +101,22 @@ func siteGatewayConfigToDTO(cfg sitegateway.Config) adminapi.SiteGatewayConfig {
 			rl.Burst = cfg.RateLimit.Burst
 		}
 	}
+	fm := adminapi.SiteGatewayFM{
+		Enabled:        false,
+		Servers:        []string{},
+		RefreshMinutes: sitegateway.DefaultFMRefreshMinutes,
+		Quality:        "",
+	}
+	if cfg.FM != nil {
+		fm.Enabled = cfg.FM.Enabled
+		if cfg.FM.Servers != nil {
+			fm.Servers = append([]string(nil), cfg.FM.Servers...)
+		}
+		if cfg.FM.RefreshMinutes > 0 {
+			fm.RefreshMinutes = cfg.FM.RefreshMinutes
+		}
+		fm.Quality = cfg.FM.Quality
+	}
 	return adminapi.SiteGatewayConfig{
 		PublicBase:      cfg.PublicBase,
 		Origins:         origins,
@@ -109,6 +125,7 @@ func siteGatewayConfigToDTO(cfg sitegateway.Config) adminapi.SiteGatewayConfig {
 		AllowJSONLyrics: cfg.AllowJSONLyrics,
 		ClientIPHeader:  cfg.ClientIPHeader,
 		RateLimit:       rl,
+		FM:              fm,
 	}
 }
 
@@ -163,6 +180,12 @@ func (a *Admin) updateSiteGateway(w http.ResponseWriter, r *http.Request, s *ses
 			RequestsPerMinute: input.RateLimit.RequestsPerMinute,
 			Burst:             input.RateLimit.Burst,
 			Disabled:          input.RateLimit.Disabled,
+		},
+		FM: &sitegateway.FMConfig{
+			Enabled:        input.FM.Enabled,
+			Servers:        input.FM.Servers,
+			RefreshMinutes: input.FM.RefreshMinutes,
+			Quality:        input.FM.Quality,
 		},
 	}
 
@@ -251,8 +274,9 @@ func validateSiteGatewayInput(cfg sitegateway.Config) string {
 			return "来源域名必须是完整的 HTTPS 地址，且不能包含路径或参数（如 https://blog.example.com）"
 		}
 	}
-	if len(cfg.Collections) == 0 {
-		return "请至少配置一个白名单歌单或专辑"
+	fmEnabled := cfg.FM != nil && cfg.FM.Enabled
+	if len(cfg.Collections) == 0 && !fmEnabled {
+		return "请至少配置一个白名单歌单或专辑，或启用公开共享 FM 池"
 	}
 	if len(cfg.Collections) > sitegateway.MaxCollections {
 		return "白名单歌单或专辑数量不能超过 32 个"
@@ -292,6 +316,31 @@ func validateSiteGatewayInput(cfg sitegateway.Config) string {
 		}
 		if defaultQuality != "" && !music.ValidQuality(server, defaultQuality) {
 			return "全局默认音质「" + defaultQuality + "」与白名单中的平台不兼容（跨平台建议使用 standard、exhigh 或 lossless）"
+		}
+	}
+	if cfg.FM != nil {
+		refresh := cfg.FM.RefreshMinutes
+		if refresh != 0 && (refresh < sitegateway.MinFMRefreshMinutes || refresh > sitegateway.MaxFMRefreshMinutes) {
+			return "共享 FM 池刷新间隔需要在 5 至 120 分钟之间"
+		}
+		fmQuality := strings.ToLower(strings.TrimSpace(cfg.FM.Quality))
+		for _, rawServer := range cfg.FM.Servers {
+			s := strings.ToLower(strings.TrimSpace(rawServer))
+			if s != "netease" && s != "tencent" {
+				return "公开共享 FM 池目前仅支持网易云音乐（netease）与 QQ 音乐（tencent）"
+			}
+			if cfg.FM.Enabled {
+				if fmQuality != "" {
+					if !music.ValidQuality(s, fmQuality) {
+						return "共享 FM 音质「" + fmQuality + "」与所选平台不兼容"
+					}
+				} else if defaultQuality != "" && !music.ValidQuality(s, defaultQuality) {
+					return "全局默认音质「" + defaultQuality + "」与共享 FM 所选平台不兼容"
+				}
+			}
+		}
+		if cfg.FM.Enabled && len(cfg.FM.Servers) == 0 {
+			return "启用公开共享 FM 池时，请至少选择一个音乐平台"
 		}
 	}
 	return ""
