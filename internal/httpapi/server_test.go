@@ -10,7 +10,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,5 +270,100 @@ func TestCORSHeadersPlainLRCGzipAndSkipLoudness(t *testing.T) {
 	urlRes := request(t, app, http.MethodGet, "/api?type=url&id=1&loudness=0", "", true)
 	if urlRes.Code != http.StatusOK || loudnessProbes != 0 {
 		t.Fatalf("expected loudness=0 to skip probes: code=%d probes=%d", urlRes.Code, loudnessProbes)
+	}
+}
+
+func TestReadThroughCacheCoalescesPublicLookupsAndSkipsPrivateOrEphemeral(t *testing.T) {
+	var catalogCalls, urlCalls, fmCalls, cookieCalls, failCalls atomic.Int32
+	cfg := options(func(_ context.Context, req music.Request) (music.Result, error) {
+		if req.Cookie == "MUSIC_U=private" {
+			cookieCalls.Add(1)
+			return music.Result{Items: []music.Item{{Title: "Private", URL: json.RawMessage(`"1"`)}}}, nil
+		}
+		switch req.Type {
+		case "playlist":
+			if req.ID == "fail" {
+				failCalls.Add(1)
+				return music.Result{}, music.ErrAccountInvalid
+			}
+			catalogCalls.Add(1)
+			time.Sleep(15 * time.Millisecond)
+			return music.Result{Items: []music.Item{{Title: "Cached Song", URL: json.RawMessage(`"100"`), Pic: json.RawMessage(`"100"`), Lyric: json.RawMessage(`"100"`)}}}, nil
+		case "url":
+			n := urlCalls.Add(1)
+			return music.Result{Link: music.Link{URL: "https://media.example/track-" + strconv.Itoa(int(n)) + ".mp3"}}, nil
+		case "fm":
+			fmCalls.Add(1)
+			return music.Result{Items: []music.Item{{Title: "FM"}}}, nil
+		default:
+			return music.Result{}, nil
+		}
+	})
+	cfg.Sources["netease"] = Source{
+		Provider: cfg.Sources["netease"].Provider,
+		Accounts: music.NewAccountPool([]music.Account{{Cookie: "MUSIC_U=pool", Membership: music.VIP}}),
+	}
+	app := New(cfg)
+	var clockMu sync.Mutex
+	now := time.Unix(1_800_000_000, 0)
+	app.cache.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	// 1. Concurrent identical public playlist calls coalesce via singleflight -> 1 upstream call.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			res := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=42", "", true)
+			if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), `"Cached Song"`) {
+				t.Errorf("unexpected response: %d %s", res.Code, res.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	if catalogCalls.Load() != 1 {
+		t.Fatalf("expected 1 singleflight catalog call, got %d", catalogCalls.Load())
+	}
+
+	// 2. Subsequent call hits cache without touching upstream.
+	hit := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=42", "", true)
+	if hit.Code != http.StatusOK || catalogCalls.Load() != 1 {
+		t.Fatalf("expected cache hit, calls=%d code=%d", catalogCalls.Load(), hit.Code)
+	}
+
+	// 3. Advancing past catalogCacheTTL expires entry and fetches fresh data.
+	clockMu.Lock()
+	now = now.Add(catalogCacheTTL + time.Second)
+	clockMu.Unlock()
+	fresh := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=42", "", true)
+	if fresh.Code != http.StatusOK || catalogCalls.Load() != 2 {
+		t.Fatalf("expected fresh fetch after expiry, calls=%d code=%d", catalogCalls.Load(), fresh.Code)
+	}
+
+	// 4. type=url, type=fm, X-OpenMusic-Cookie, and upstream errors are NEVER cached.
+	for range 2 {
+		if res := request(t, app, http.MethodGet, "/api?type=url&id=100", "", true); res.Code != 200 {
+			t.Fatalf("url status=%d", res.Code)
+		}
+		if res := request(t, app, http.MethodGet, "/api?type=fm&id=1", "", true); res.Code != 200 {
+			t.Fatalf("fm status=%d", res.Code)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=playlist&id=42", nil)
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Header.Set("X-OpenMusic-Cookie", "MUSIC_U=private")
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("cookie playlist status=%d", rec.Code)
+		}
+		if res := request(t, app, http.MethodGet, "/api?server=netease&type=playlist&id=fail", "", true); res.Code != 422 {
+			t.Fatalf("fail playlist status=%d", res.Code)
+		}
+	}
+	if urlCalls.Load() != 2 || fmCalls.Load() != 2 || cookieCalls.Load() != 2 || failCalls.Load() != 2 {
+		t.Fatalf("uncacheable paths were cached: url=%d fm=%d cookie=%d fail=%d",
+			urlCalls.Load(), fmCalls.Load(), cookieCalls.Load(), failCalls.Load())
 	}
 }

@@ -194,10 +194,7 @@ func TestCollectionWarmAndStaleWhileRevalidate(t *testing.T) {
 	// Wait until Warm has preloaded v1 into the cache.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		gw.mu.RLock()
-		_, loaded := gw.cache["netease:playlist:42"]
-		gw.mu.RUnlock()
-		if loaded {
+		if gw.collectionsCache.has("netease:playlist:42") {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -300,7 +297,7 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw.maxAssets = 3
+	gw.assetsCache.setMaxEntries(3)
 
 	// 1. Concurrent lrc calls deduplicate via singleflight, gzip-compress, and emit ETag + public Cache-Control.
 	var wg sync.WaitGroup
@@ -366,11 +363,8 @@ func TestAssetCachingForLyricsAndCoversWhileKeepingURLUncached(t *testing.T) {
 			t.Fatalf("lrc %d: %d", id, w.Code)
 		}
 	}
-	gw.assetMu.RLock()
-	size := len(gw.assets)
-	gw.assetMu.RUnlock()
-	if size > gw.maxAssets {
-		t.Fatalf("asset cache exceeded bound: size=%d max=%d", size, gw.maxAssets)
+	if size := gw.assetsCache.count(); size > 3 {
+		t.Fatalf("asset cache exceeded bound: size=%d max=3", size)
 	}
 }
 

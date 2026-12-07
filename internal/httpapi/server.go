@@ -49,6 +49,7 @@ type Options struct {
 type Server struct {
 	Options
 	loudness loudnessCache
+	cache    lookupCache
 }
 
 func New(options Options) *Server { return &Server{Options: options} }
@@ -236,6 +237,10 @@ func (s *Server) lookup(w http.ResponseWriter, r *http.Request, cookie string) {
 	var result music.Result
 	if room {
 		result, err = source.Provider.Lookup(r.Context(), req)
+	} else if ttl := cacheTTLFor(req); ttl > 0 {
+		result, err = s.cache.getOrLoad(r.Context(), s.Timeout, lookupCacheKey(req), ttl, func(fetchCtx context.Context) (music.Result, error) {
+			return source.Accounts.Lookup(fetchCtx, req, source.Provider)
+		})
 	} else {
 		result, err = source.Accounts.Lookup(r.Context(), req, source.Provider)
 	}

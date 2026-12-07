@@ -1,5 +1,6 @@
 // Package sitegateway restricts an anonymous website to configured collections.
-// It is intended to sit behind an independently rate-limited reverse proxy.
+// It supports both standalone reverse-proxy deployments (with built-in per-IP
+// rate limiting) and edge-proxy deployments authenticated via X-Music-Origin-Key.
 package sitegateway
 
 import (
@@ -17,7 +18,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +38,8 @@ const (
 	maxCachedAssetBytes       = 256 << 10
 	minAssetGzipBytes         = 512
 	maxRateLimitSetting       = 100_000
+	collectionCacheControl    = "public, max-age=60, stale-while-revalidate=300"
+	exposeHeadersValue        = "Content-Length, Content-Range, Accept-Ranges, ETag, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining"
 )
 
 type Collection struct {
@@ -66,17 +68,11 @@ type Config struct {
 type collectionData struct {
 	rawJSON    []byte
 	gzipJSON   []byte
+	rawLen     string
+	gzipLen    string
 	etag       string
 	permitted  map[string]bool
 	urlQuality map[string]string
-	freshUntil time.Time
-	staleUntil time.Time
-}
-
-type flight struct {
-	done chan struct{}
-	data collectionData
-	err  error
 }
 
 type assetData struct {
@@ -85,34 +81,33 @@ type assetData struct {
 	location    string
 	rawBody     []byte
 	gzipBody    []byte
+	rawLen      string
+	gzipLen     string
 	etag        string
 	cacheable   bool
 	freshUntil  time.Time
-	staleUntil  time.Time
 }
 
 func (a assetData) size() int {
 	return len(a.rawBody) + len(a.gzipBody) + len(a.location) + len(a.contentType) + len(a.etag)
 }
 
-type assetFlight struct {
-	done chan struct{}
-	data assetData
-	err  error
-}
-
 type Gateway struct {
-	upstream        http.Handler
-	token           string
-	requireSecret   bool
-	secret          [32]byte
-	base            *url.URL
-	origins         map[string]bool
-	collections     []Collection
-	defaultQuality  string
-	allowJSONLyrics bool
-	clientIPHeader  string
-	limiter         *rateLimiter
+	upstream            http.Handler
+	token               string
+	requireSecret       bool
+	secret              [32]byte
+	base                *url.URL
+	origins             map[string]bool
+	collections         []Collection
+	collectionByKey     map[string]Collection
+	collectionsByServer map[string][]Collection
+	defaultQuality      string
+	allowJSONLyrics     bool
+	clientIPHeader      string
+	limiter             *rateLimiter
+	limitPerMinStr      string
+	assetCacheControl   string
 
 	now                func() time.Time
 	collectionFreshTTL time.Duration
@@ -120,17 +115,9 @@ type Gateway struct {
 	assetFreshTTL      time.Duration
 	assetStaleTTL      time.Duration
 	urlFreshTTL        time.Duration
-	maxAssets          int
-	maxAssetBytes      int
 
-	mu      sync.RWMutex
-	cache   map[string]collectionData
-	flights map[string]*flight
-
-	assetMu      sync.RWMutex
-	assets       map[string]assetData
-	assetBytes   int
-	assetFlights map[string]*assetFlight
+	collectionsCache *swrCache[collectionData]
+	assetsCache      *swrCache[assetData]
 
 	bgMu      sync.Mutex
 	bgCtx     context.Context
@@ -193,13 +180,14 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 	}
 	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
 	collections := make([]Collection, len(cfg.Collections))
-	seen := make(map[string]bool)
+	byKey := make(map[string]Collection, len(cfg.Collections))
+	byServer := make(map[string][]Collection, 2)
 	for i, c := range cfg.Collections {
 		c.Quality = strings.ToLower(strings.TrimSpace(c.Quality))
 		key := collectionKey(c)
 		if (c.Server != "netease" && c.Server != "tencent") ||
 			(c.Type != "playlist" && !(c.Server == "netease" && c.Type == "album")) ||
-			c.ID == "" || len(c.ID) > 256 || seen[key] {
+			c.ID == "" || len(c.ID) > 256 || byKey[key].ID != "" {
 			return nil, errors.New("invalid site gateway collection")
 		}
 		if c.Quality != "" && !music.ValidQuality(c.Server, c.Quality) {
@@ -208,33 +196,34 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 		if defaultQuality != "" && !music.ValidQuality(c.Server, defaultQuality) {
 			return nil, errors.New("invalid site gateway defaultQuality")
 		}
-		seen[key] = true
 		collections[i] = c
+		byKey[key] = c
+		byServer[c.Server] = append(byServer[c.Server], c)
 	}
 	g := &Gateway{
-		upstream:           upstream,
-		token:              token,
-		requireSecret:      secret != "",
-		base:               base,
-		origins:            make(map[string]bool),
-		collections:        collections,
-		defaultQuality:     defaultQuality,
-		allowJSONLyrics:    cfg.AllowJSONLyrics,
-		clientIPHeader:     clientIPHeader,
-		now:                time.Now,
-		collectionFreshTTL: defaultCollectionFreshTTL,
-		collectionStaleTTL: defaultCollectionStaleTTL,
-		assetFreshTTL:      defaultAssetFreshTTL,
-		assetStaleTTL:      defaultAssetStaleTTL,
-		urlFreshTTL:        defaultURLFreshTTL,
-		maxAssets:          defaultMaxAssets,
-		maxAssetBytes:      defaultMaxAssetBytes,
-		cache:              make(map[string]collectionData),
-		flights:            make(map[string]*flight),
-		assets:             make(map[string]assetData),
-		assetFlights:       make(map[string]*assetFlight),
-		bgCtx:              context.Background(),
+		upstream:            upstream,
+		token:               token,
+		requireSecret:       secret != "",
+		base:                base,
+		origins:             make(map[string]bool, len(cfg.Origins)),
+		collections:         collections,
+		collectionByKey:     byKey,
+		collectionsByServer: byServer,
+		defaultQuality:      defaultQuality,
+		allowJSONLyrics:     cfg.AllowJSONLyrics,
+		clientIPHeader:      clientIPHeader,
+		now:                 time.Now,
+		collectionFreshTTL:  defaultCollectionFreshTTL,
+		collectionStaleTTL:  defaultCollectionStaleTTL,
+		assetFreshTTL:       defaultAssetFreshTTL,
+		assetStaleTTL:       defaultAssetStaleTTL,
+		urlFreshTTL:         defaultURLFreshTTL,
+		assetCacheControl:   fmt.Sprintf("public, max-age=%d, stale-while-revalidate=600", int(defaultAssetFreshTTL.Seconds())),
+		bgCtx:               context.Background(),
 	}
+	nowFn := func() time.Time { return g.now() }
+	g.collectionsCache = newSWRCache[collectionData](0, 0, nil, nowFn, g.startBackground)
+	g.assetsCache = newSWRCache[assetData](defaultMaxAssets, defaultMaxAssetBytes, assetData.size, nowFn, g.startBackground)
 	if g.requireSecret {
 		g.secret = sha256.Sum256([]byte(secret))
 	}
@@ -243,7 +232,8 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 		if cfg.RateLimit != nil {
 			rpm, burst = cfg.RateLimit.RequestsPerMinute, cfg.RateLimit.Burst
 		}
-		g.limiter = newRateLimiter(rpm, burst, func() time.Time { return g.now() })
+		g.limiter = newRateLimiter(rpm, burst, nowFn)
+		g.limitPerMinStr = strconv.Itoa(g.limiter.limitPerMin)
 	}
 	for _, origin := range cfg.Origins {
 		_, canonical, err := canonicalHTTPSOrigin(origin, false)
@@ -381,101 +371,19 @@ func (g *Gateway) apiURL(server, kind, id string) string {
 }
 
 func (g *Gateway) load(ctx context.Context, c Collection) (collectionData, error) {
-	key := collectionKey(c)
-	now := g.now()
-	g.mu.RLock()
-	if cached, ok := g.cache[key]; ok {
-		if now.Before(cached.freshUntil) {
-			g.mu.RUnlock()
-			return cached, nil
+	return g.collectionsCache.load(ctx, collectionKey(c), 20*time.Second, 15*time.Second, func(fetchCtx context.Context) (swrResult[collectionData], error) {
+		data, err := g.loadCollection(fetchCtx, c)
+		if err != nil {
+			return swrResult[collectionData]{}, err
 		}
-		if now.Before(cached.staleUntil) {
-			g.mu.RUnlock()
-			g.refreshCollectionAsync(key, c)
-			return cached, nil
-		}
-	}
-	g.mu.RUnlock()
-
-	g.mu.Lock()
-	now = g.now()
-	if cached, ok := g.cache[key]; ok {
-		if now.Before(cached.freshUntil) {
-			g.mu.Unlock()
-			return cached, nil
-		}
-		if now.Before(cached.staleUntil) {
-			g.mu.Unlock()
-			g.refreshCollectionAsync(key, c)
-			return cached, nil
-		}
-	}
-	pending := g.flights[key]
-	if pending == nil {
-		pending = &flight{done: make(chan struct{})}
-		g.flights[key] = pending
-		g.mu.Unlock()
-		// Run with a detached bounded context so caller-1 cancellation does not poison waiting callers.
-		started := g.startBackground(func(bgCtx context.Context) {
-			g.runCollectionFlight(bgCtx, key, c, pending)
-		})
-		if !started {
-			g.finishCollectionFlight(key, pending, collectionData{}, context.Canceled)
-		}
-	} else {
-		g.mu.Unlock()
-	}
-	select {
-	case <-pending.done:
-		return pending.data, pending.err
-	case <-ctx.Done():
-		return collectionData{}, ctx.Err()
-	}
-}
-
-func (g *Gateway) runCollectionFlight(bgCtx context.Context, key string, c Collection, pending *flight) {
-	var data collectionData
-	err := errors.New("music collection unavailable")
-	defer func() {
-		g.finishCollectionFlight(key, pending, data, err)
-	}()
-	fetchCtx, cancel := context.WithTimeout(bgCtx, 20*time.Second)
-	defer cancel()
-	data, err = g.loadCollection(fetchCtx, c)
-}
-
-func (g *Gateway) finishCollectionFlight(key string, pending *flight, data collectionData, err error) {
-	g.mu.Lock()
-	pending.data, pending.err = data, err
-	if err == nil {
-		g.cache[key] = data
-	}
-	if g.flights[key] == pending {
-		delete(g.flights, key)
-	}
-	close(pending.done)
-	g.mu.Unlock()
-}
-
-func (g *Gateway) refreshCollectionAsync(key string, c Collection) {
-	g.mu.Lock()
-	if cached, ok := g.cache[key]; ok && g.now().Before(cached.freshUntil) {
-		g.mu.Unlock()
-		return
-	}
-	if g.flights[key] != nil {
-		g.mu.Unlock()
-		return
-	}
-	pending := &flight{done: make(chan struct{})}
-	g.flights[key] = pending
-	g.mu.Unlock()
-
-	if !g.startBackground(func(bgCtx context.Context) {
-		g.runCollectionFlight(bgCtx, key, c, pending)
-	}) {
-		g.finishCollectionFlight(key, pending, collectionData{}, context.Canceled)
-	}
+		now := g.now()
+		return swrResult[collectionData]{
+			value:      data,
+			freshUntil: now.Add(g.collectionFreshTTL),
+			staleUntil: now.Add(g.collectionStaleTTL),
+			cacheable:  true,
+		}, nil
+	})
 }
 
 func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionData, error) {
@@ -548,178 +456,41 @@ func (g *Gateway) loadCollection(ctx context.Context, c Collection) (collectionD
 	rawJSON := rawBuf.Bytes()
 	etag := makeETag(rawJSON)
 	var gzipJSON []byte
+	var gzipLen string
 	if len(rawJSON) >= 1024 {
 		if gz, err := providerhttp.GzipBytes(rawJSON, gzip.BestCompression); err == nil && len(gz) < len(rawJSON) {
 			gzipJSON = gz
+			gzipLen = strconv.Itoa(len(gz))
 		}
 	}
-	now := g.now()
 	return collectionData{
 		rawJSON:    rawJSON,
 		gzipJSON:   gzipJSON,
+		rawLen:     strconv.Itoa(len(rawJSON)),
+		gzipLen:    gzipLen,
 		etag:       etag,
 		permitted:  allowed,
 		urlQuality: urlQuality,
-		freshUntil: now.Add(g.collectionFreshTTL),
-		staleUntil: now.Add(g.collectionStaleTTL),
 	}, nil
 }
 
 func (g *Gateway) loadAsset(ctx context.Context, server, kind, variant, id string) (assetData, error) {
 	key := assetKey(server, kind, variant, id)
-	now := g.now()
-	g.assetMu.RLock()
-	if cached, ok := g.assets[key]; ok {
-		if now.Before(cached.freshUntil) {
-			g.assetMu.RUnlock()
-			return cached, nil
+	return g.assetsCache.load(ctx, key, 15*time.Second, 15*time.Second, func(fetchCtx context.Context) (swrResult[assetData], error) {
+		data, freshUntil, staleUntil, err := g.fetchAsset(fetchCtx, server, kind, variant, id)
+		if err != nil {
+			return swrResult[assetData]{}, err
 		}
-		if now.Before(cached.staleUntil) {
-			g.assetMu.RUnlock()
-			g.refreshAssetAsync(key, server, kind, variant, id)
-			return cached, nil
-		}
-	}
-	g.assetMu.RUnlock()
-
-	g.assetMu.Lock()
-	now = g.now()
-	if cached, ok := g.assets[key]; ok {
-		if now.Before(cached.freshUntil) {
-			g.assetMu.Unlock()
-			return cached, nil
-		}
-		if now.Before(cached.staleUntil) {
-			g.assetMu.Unlock()
-			g.refreshAssetAsync(key, server, kind, variant, id)
-			return cached, nil
-		}
-	}
-	pending := g.assetFlights[key]
-	if pending == nil {
-		pending = &assetFlight{done: make(chan struct{})}
-		g.assetFlights[key] = pending
-		g.assetMu.Unlock()
-		started := g.startBackground(func(bgCtx context.Context) {
-			g.runAssetFlight(bgCtx, key, server, kind, variant, id, pending)
-		})
-		if !started {
-			g.finishAssetFlight(key, pending, assetData{}, context.Canceled)
-		}
-	} else {
-		g.assetMu.Unlock()
-	}
-	select {
-	case <-pending.done:
-		return pending.data, pending.err
-	case <-ctx.Done():
-		return assetData{}, ctx.Err()
-	}
+		return swrResult[assetData]{
+			value:      data,
+			freshUntil: freshUntil,
+			staleUntil: staleUntil,
+			cacheable:  data.cacheable,
+		}, nil
+	})
 }
 
-func (g *Gateway) runAssetFlight(bgCtx context.Context, key, server, kind, variant, id string, pending *assetFlight) {
-	var data assetData
-	err := errors.New("music asset unavailable")
-	defer func() {
-		g.finishAssetFlight(key, pending, data, err)
-	}()
-	fetchCtx, cancel := context.WithTimeout(bgCtx, 15*time.Second)
-	defer cancel()
-	data, err = g.fetchAsset(fetchCtx, server, kind, variant, id)
-}
-
-func (g *Gateway) finishAssetFlight(key string, pending *assetFlight, data assetData, err error) {
-	g.assetMu.Lock()
-	pending.data, pending.err = data, err
-	if err == nil && data.cacheable {
-		g.putAssetLocked(key, data)
-	}
-	if g.assetFlights[key] == pending {
-		delete(g.assetFlights, key)
-	}
-	close(pending.done)
-	g.assetMu.Unlock()
-}
-
-func (g *Gateway) refreshAssetAsync(key, server, kind, variant, id string) {
-	g.assetMu.Lock()
-	if cached, ok := g.assets[key]; ok && g.now().Before(cached.freshUntil) {
-		g.assetMu.Unlock()
-		return
-	}
-	if g.assetFlights[key] != nil {
-		g.assetMu.Unlock()
-		return
-	}
-	pending := &assetFlight{done: make(chan struct{})}
-	g.assetFlights[key] = pending
-	g.assetMu.Unlock()
-
-	if !g.startBackground(func(bgCtx context.Context) {
-		g.runAssetFlight(bgCtx, key, server, kind, variant, id, pending)
-	}) {
-		g.finishAssetFlight(key, pending, assetData{}, context.Canceled)
-	}
-}
-
-// putAssetLocked stores an entry while bounding both entry count and total bytes.
-func (g *Gateway) putAssetLocked(key string, data assetData) {
-	newSize := data.size()
-	if old, exists := g.assets[key]; exists {
-		g.assetBytes -= old.size()
-		delete(g.assets, key)
-	}
-	if g.maxAssetBytes > 0 && newSize > g.maxAssetBytes {
-		return
-	}
-	overLimit := func() bool {
-		if len(g.assets) >= g.maxAssets {
-			return true
-		}
-		return g.maxAssetBytes > 0 && g.assetBytes+newSize > g.maxAssetBytes
-	}
-	if overLimit() {
-		now := g.now()
-		for k, v := range g.assets {
-			if !now.Before(v.staleUntil) {
-				g.assetBytes -= v.size()
-				delete(g.assets, k)
-			}
-		}
-		if overLimit() {
-			for k, v := range g.assets {
-				if !now.Before(v.freshUntil) {
-					g.assetBytes -= v.size()
-					delete(g.assets, k)
-				}
-			}
-		}
-		if overLimit() {
-			type keyAge struct {
-				key   string
-				fresh time.Time
-				size  int
-			}
-			ordered := make([]keyAge, 0, len(g.assets))
-			for k, v := range g.assets {
-				ordered = append(ordered, keyAge{key: k, fresh: v.freshUntil, size: v.size()})
-			}
-			sort.Slice(ordered, func(i, j int) bool { return ordered[i].fresh.Before(ordered[j].fresh) })
-			targetCount := max(g.maxAssets/2, 1)
-			for _, item := range ordered {
-				if !overLimit() && len(g.assets) <= targetCount {
-					break
-				}
-				g.assetBytes -= item.size
-				delete(g.assets, item.key)
-			}
-		}
-	}
-	g.assets[key] = data
-	g.assetBytes += newSize
-}
-
-func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id string) (assetData, error) {
+func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id string) (assetData, time.Time, time.Time, error) {
 	query := url.Values{"server": {server}, "type": {kind}, "id": {id}}
 	if kind == "url" {
 		query.Set("redirect", "1")
@@ -731,13 +502,13 @@ func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id stri
 	}
 	response, err := g.internal(ctx, "/api?"+query.Encode())
 	if err != nil {
-		return assetData{}, err
+		return assetData{}, time.Time{}, time.Time{}, err
 	}
 	location := ""
 	if rawLoc := response.header.Get("Location"); rawLoc != "" {
 		u, err := url.Parse(rawLoc)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
-			return assetData{}, errors.New("invalid media address")
+			return assetData{}, time.Time{}, time.Time{}, errors.New("invalid media address")
 		}
 		location = u.String()
 	}
@@ -748,15 +519,20 @@ func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id stri
 		location:    location,
 		rawBody:     rawBody,
 	}
+	if len(rawBody) > 0 {
+		data.rawLen = strconv.Itoa(len(rawBody))
+	}
 	now := g.now()
+	var freshUntil, staleUntil time.Time
 	switch kind {
 	case "url":
 		// Playback URLs are short-lived and signed: cache briefly to absorb
 		// browser Range probes and concurrent bursts, but never serve stale entries.
 		if (response.status == http.StatusFound || response.status == http.StatusMovedPermanently) && location != "" && g.urlFreshTTL > 0 {
 			data.cacheable = true
-			data.freshUntil = now.Add(g.urlFreshTTL)
-			data.staleUntil = data.freshUntil
+			freshUntil = now.Add(g.urlFreshTTL)
+			staleUntil = freshUntil
+			data.freshUntil = freshUntil
 		}
 	case "lrc":
 		if response.status == http.StatusOK && len(rawBody) <= maxCachedAssetBytes {
@@ -765,20 +541,72 @@ func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id stri
 			if len(rawBody) >= minAssetGzipBytes {
 				if gz, err := providerhttp.GzipBytes(rawBody, gzip.BestCompression); err == nil && len(gz) < len(rawBody) {
 					data.gzipBody = gz
+					data.gzipLen = strconv.Itoa(len(gz))
 				}
 			}
-			data.freshUntil = now.Add(g.assetFreshTTL)
-			data.staleUntil = now.Add(g.assetStaleTTL)
+			freshUntil = now.Add(g.assetFreshTTL)
+			staleUntil = now.Add(g.assetStaleTTL)
 		}
 	case "pic":
 		if (response.status == http.StatusFound || response.status == http.StatusMovedPermanently) && location != "" {
 			data.cacheable = true
 			data.etag = makeETag([]byte("pic:" + location))
-			data.freshUntil = now.Add(g.assetFreshTTL)
-			data.staleUntil = now.Add(g.assetStaleTTL)
+			freshUntil = now.Add(g.assetFreshTTL)
+			staleUntil = now.Add(g.assetStaleTTL)
 		}
 	}
-	return data, nil
+	return data, freshUntil, staleUntil, nil
+}
+
+// parseGatewayQuery parses /api query parameters strictly without allocating a map.
+func parseGatewayQuery(raw string, allowFormat bool) (server, kind, id, format string, hasFormat, ok bool) {
+	if raw == "" {
+		return "", "", "", "", false, false
+	}
+	var seenServer, seenType, seenID bool
+	for part := range strings.SplitSeq(raw, "&") {
+		if part == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(part, "=")
+		if strings.ContainsAny(k, "%+") {
+			var err error
+			if k, err = url.QueryUnescape(k); err != nil {
+				return "", "", "", "", false, false
+			}
+		}
+		if hasEq && strings.ContainsAny(v, "%+") {
+			var err error
+			if v, err = url.QueryUnescape(v); err != nil {
+				return "", "", "", "", false, false
+			}
+		}
+		switch k {
+		case "server":
+			if seenServer {
+				return "", "", "", "", false, false
+			}
+			seenServer, server = true, v
+		case "type":
+			if seenType {
+				return "", "", "", "", false, false
+			}
+			seenType, kind = true, v
+		case "id":
+			if seenID {
+				return "", "", "", "", false, false
+			}
+			seenID, id = true, v
+		case "format":
+			if !allowFormat || hasFormat {
+				return "", "", "", "", false, false
+			}
+			hasFormat, format = true, v
+		default:
+			return "", "", "", "", false, false
+		}
+	}
+	return server, kind, id, format, hasFormat, true
 }
 
 func writeGatewayError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
@@ -797,12 +625,21 @@ func writeUpstreamError(w http.ResponseWriter, r *http.Request, err error) {
 	writeGatewayError(w, r, http.StatusBadGateway, "UPSTREAM_REQUEST_FAILED", "Music provider unavailable")
 }
 
+func (g *Gateway) originAllowed(origin string) bool {
+	if g.origins[origin] {
+		return true
+	}
+	_, canonical, err := canonicalHTTPSOrigin(origin, false)
+	return err == nil && g.origins[canonical]
+}
+
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store, private")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+	h := w.Header()
+	h.Set("Cache-Control", "no-store, private")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	if r.URL.Path == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		w.WriteHeader(http.StatusOK)
 		if r.Method != http.MethodHead {
@@ -810,7 +647,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Add("Vary", "Origin")
+	h.Set("Vary", "Origin")
 	if g.requireSecret {
 		secret := sha256.Sum256([]byte(r.Header.Get("X-Music-Origin-Key")))
 		if subtle.ConstantTimeCompare(secret[:], g.secret[:]) != 1 {
@@ -818,35 +655,33 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	origin := r.Header.Get("Origin")
-	if origin != "" {
-		_, canonicalOrigin, err := canonicalHTTPSOrigin(origin, false)
-		if err != nil || !g.origins[canonicalOrigin] {
+	if origin := r.Header.Get("Origin"); origin != "" {
+		if !g.originAllowed(origin) {
 			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Origin not allowed")
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, ETag, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining")
+		h.Set("Access-Control-Allow-Origin", origin)
+		h.Set("Access-Control-Expose-Headers", exposeHeadersValue)
 	}
 	if r.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "If-None-Match, Range")
-		w.Header().Set("Access-Control-Max-Age", "86400")
+		h.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		h.Set("Access-Control-Allow-Headers", "If-None-Match, Range")
+		h.Set("Access-Control-Max-Age", "86400")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD, OPTIONS")
+		h.Set("Allow", "GET, HEAD, OPTIONS")
 		writeGatewayError(w, r, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
 		return
 	}
 	if g.limiter != nil {
 		clientIP := providerhttp.ClientAddress(r, g.clientIPHeader)
 		allowed, remaining, retryAfter := g.limiter.allow(clientIP)
-		w.Header().Set("X-RateLimit-Limit", strconv.Itoa(g.limiter.limitPerMin))
-		w.Header().Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
+		h.Set("X-RateLimit-Limit", g.limitPerMinStr)
+		h.Set("X-RateLimit-Remaining", strconv.Itoa(remaining))
 		if !allowed {
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			h.Set("Retry-After", strconv.Itoa(retryAfter))
 			writeGatewayError(w, r, http.StatusTooManyRequests, "RATE_LIMITED", "请求过于频繁，请稍后重试")
 			return
 		}
@@ -855,68 +690,52 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, r, http.StatusNotFound, "NOT_FOUND", "Not found")
 		return
 	}
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
+	server, kind, id, format, hasFormat, ok := parseGatewayQuery(r.URL.RawQuery, g.allowJSONLyrics)
+	if !ok || id == "" || len(id) > 256 {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
 		return
 	}
-	for key, values := range q {
-		allowedKey := key == "server" || key == "type" || key == "id" || (g.allowJSONLyrics && key == "format")
-		if !allowedKey || len(values) != 1 {
-			writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
-			return
-		}
-	}
-	server, kind, id := q.Get("server"), q.Get("type"), q.Get("id")
-	format := q.Get("format")
-	if q.Has("format") && (!g.allowJSONLyrics || kind != "lrc" || format != "json") {
+	if hasFormat && (!g.allowJSONLyrics || kind != "lrc" || format != "json") {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid lyric format parameter")
 		return
 	}
-	if id == "" || len(id) > 256 {
-		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	defer cancel()
 	if kind == "album" || kind == "playlist" {
-		for _, collection := range g.collections {
-			if collection.Server == server && collection.Type == kind && collection.ID == id {
-				data, err := g.load(ctx, collection)
-				if err != nil {
-					writeUpstreamError(w, r, err)
-					return
-				}
-				w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
-				if len(data.gzipJSON) > 0 {
-					w.Header().Add("Vary", "Accept-Encoding")
-				}
-				if data.etag != "" {
-					w.Header().Set("ETag", data.etag)
-					if matchesETag(r.Header.Get("If-None-Match"), data.etag) {
-						w.WriteHeader(http.StatusNotModified)
-						return
-					}
-				}
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				if len(data.gzipJSON) > 0 && providerhttp.AcceptsGzip(r) {
-					w.Header().Set("Content-Encoding", "gzip")
-					w.Header().Set("Content-Length", strconv.Itoa(len(data.gzipJSON)))
-					w.WriteHeader(http.StatusOK)
-					if r.Method != http.MethodHead {
-						_, _ = w.Write(data.gzipJSON)
-					}
-					return
-				}
-				w.Header().Set("Content-Length", strconv.Itoa(len(data.rawJSON)))
-				w.WriteHeader(http.StatusOK)
-				if r.Method != http.MethodHead {
-					_, _ = w.Write(data.rawJSON)
-				}
+		collection, exists := g.collectionByKey[server+":"+kind+":"+id]
+		if !exists {
+			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Collection not allowed")
+			return
+		}
+		data, err := g.load(r.Context(), collection)
+		if err != nil {
+			writeUpstreamError(w, r, err)
+			return
+		}
+		h.Set("Cache-Control", collectionCacheControl)
+		if len(data.gzipJSON) > 0 {
+			h.Set("Vary", "Origin, Accept-Encoding")
+		}
+		if data.etag != "" {
+			h.Set("ETag", data.etag)
+			if matchesETag(r.Header.Get("If-None-Match"), data.etag) {
+				w.WriteHeader(http.StatusNotModified)
 				return
 			}
 		}
-		writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Collection not allowed")
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		if len(data.gzipJSON) > 0 && providerhttp.AcceptsGzip(r) {
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", data.gzipLen)
+			w.WriteHeader(http.StatusOK)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(data.gzipJSON)
+			}
+			return
+		}
+		h.Set("Content-Length", data.rawLen)
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data.rawJSON)
+		}
 		return
 	}
 	if kind != "url" && kind != "pic" && kind != "lrc" {
@@ -925,16 +744,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	permitted, failed := false, false
 	variant := ""
-	for _, collection := range g.collections {
-		if collection.Server != server {
-			continue
-		}
-		data, err := g.load(ctx, collection)
+	permKey := kind + ":" + id
+	for _, collection := range g.collectionsByServer[server] {
+		data, err := g.load(r.Context(), collection)
 		if err != nil {
 			failed = true
 			continue
 		}
-		if data.permitted[kind+":"+id] {
+		if data.permitted[permKey] {
 			permitted = true
 			if kind == "url" {
 				variant = data.urlQuality[id]
@@ -953,7 +770,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if kind == "lrc" && format == "json" {
 		variant = "json"
 	}
-	asset, err := g.loadAsset(ctx, server, kind, variant, id)
+	asset, err := g.loadAsset(r.Context(), server, kind, variant, id)
 	if err != nil {
 		if err.Error() == "invalid media address" {
 			writeGatewayError(w, r, http.StatusBadGateway, "INVALID_MEDIA_ADDRESS", "Invalid media address")
@@ -970,14 +787,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else if rem > 60 {
 				rem = 60
 			}
-			w.Header().Set("Cache-Control", fmt.Sprintf("private, max-age=%d", rem))
+			h.Set("Cache-Control", "private, max-age="+strconv.Itoa(rem))
 		} else {
-			w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d, stale-while-revalidate=600", int(g.assetFreshTTL.Seconds())))
+			h.Set("Cache-Control", g.assetCacheControl)
 			if len(asset.gzipBody) > 0 {
-				w.Header().Add("Vary", "Accept-Encoding")
+				h.Set("Vary", "Origin, Accept-Encoding")
 			}
 			if asset.etag != "" {
-				w.Header().Set("ETag", asset.etag)
+				h.Set("ETag", asset.etag)
 				if matchesETag(r.Header.Get("If-None-Match"), asset.etag) {
 					w.WriteHeader(http.StatusNotModified)
 					return
@@ -986,22 +803,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if asset.location != "" {
-		w.Header().Set("Location", asset.location)
+		h.Set("Location", asset.location)
 	}
 	if asset.contentType != "" {
-		w.Header().Set("Content-Type", asset.contentType)
+		h.Set("Content-Type", asset.contentType)
 	}
 	if len(asset.gzipBody) > 0 && providerhttp.AcceptsGzip(r) {
-		w.Header().Set("Content-Encoding", "gzip")
-		w.Header().Set("Content-Length", strconv.Itoa(len(asset.gzipBody)))
+		h.Set("Content-Encoding", "gzip")
+		h.Set("Content-Length", asset.gzipLen)
 		w.WriteHeader(asset.status)
 		if r.Method != http.MethodHead {
 			_, _ = w.Write(asset.gzipBody)
 		}
 		return
 	}
-	if len(asset.rawBody) > 0 {
-		w.Header().Set("Content-Length", strconv.Itoa(len(asset.rawBody)))
+	if asset.rawLen != "" {
+		h.Set("Content-Length", asset.rawLen)
 	}
 	w.WriteHeader(asset.status)
 	if r.Method != http.MethodHead && len(asset.rawBody) > 0 {
@@ -1017,6 +834,9 @@ func makeETag(data []byte) string {
 func matchesETag(header, etag string) bool {
 	if header == "" {
 		return false
+	}
+	if header == etag {
+		return true
 	}
 	for part := range strings.SplitSeq(header, ",") {
 		tag := strings.TrimSpace(part)

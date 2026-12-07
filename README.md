@@ -234,10 +234,7 @@ For day-to-day development, run `meting` with `METING_NATIVE_ADMIN=true` and sta
 ADMIN_BACKEND=http://127.0.0.1:3000 ADMIN_ORIGIN=https://music.example.com pnpm dev
 ```
 
-UI primitives in `web/admin/src/components/ui` come from the shadcn/ui registry; add or update them with
-`pnpm dlx shadcn@latest add <component>` rather than editing them by hand. The only local change is the CSP
-`nonce` on the Select viewport. If the CLI writes `import { cn } from "cn"`, point it at `@/lib/utils` and do not
-install the unrelated `cn` package.
+UI primitives in `web/admin/src/components/ui` are lean Tailwind + Radix UI components (derived from shadcn/ui and trimmed to the exports used by the admin). Keep the CSP `nonce` on `SelectPrimitive.Viewport` in `select.tsx` and avoid inline style attributes.
 
 The release workflow builds and verifies archives from version tags and publishes the multi-architecture Linux container image. To build the release archives locally, use a Buildx builder that supports the Docker exporter.
 

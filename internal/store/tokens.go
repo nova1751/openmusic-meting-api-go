@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"sync"
+	"sync/atomic"
 )
 
 type Token struct {
@@ -92,35 +93,35 @@ func (s *Store) DeleteToken(ctx context.Context, id string) error {
 	return nil
 }
 
-// tokenCache keeps SHA-256 token hashes in memory until tokens change.
-type tokenCache struct {
-	mu      sync.RWMutex
+type tokenSnapshot struct {
 	version uint64
-	loaded  bool
 	byHash  map[[sha256.Size]byte]string
+}
+
+// tokenCache keeps an immutable SHA-256 token map behind an atomic pointer for lock-free reads.
+type tokenCache struct {
+	snap atomic.Pointer[tokenSnapshot]
+	mu   sync.Mutex
 }
 
 // TokenID returns the id of the stored token, or ErrNotFound.
 func (s *Store) TokenID(ctx context.Context, token string) (string, error) {
 	digest := sha256.Sum256([]byte(token))
 
-	s.tokens.mu.RLock()
 	version := s.tokensVersion.Load()
-	if s.tokens.loaded && s.tokens.version == version {
-		id, ok := s.tokens.byHash[digest]
-		s.tokens.mu.RUnlock()
+	if snap := s.tokens.snap.Load(); snap != nil && snap.version == version {
+		id, ok := snap.byHash[digest]
 		if !ok {
 			return "", ErrNotFound
 		}
 		return id, nil
 	}
-	s.tokens.mu.RUnlock()
 
 	s.tokens.mu.Lock()
 	defer s.tokens.mu.Unlock()
 	version = s.tokensVersion.Load()
-	if s.tokens.loaded && s.tokens.version == version {
-		id, ok := s.tokens.byHash[digest]
+	if snap := s.tokens.snap.Load(); snap != nil && snap.version == version {
+		id, ok := snap.byHash[digest]
 		if !ok {
 			return "", ErrNotFound
 		}
@@ -145,7 +146,7 @@ func (s *Store) TokenID(ctx context.Context, token string) (string, error) {
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	s.tokens.byHash, s.tokens.version, s.tokens.loaded = byHash, version, true
+	s.tokens.snap.Store(&tokenSnapshot{version: version, byHash: byHash})
 	id, ok := byHash[digest]
 	if !ok {
 		return "", ErrNotFound

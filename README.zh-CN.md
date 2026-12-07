@@ -231,9 +231,7 @@ go generate ./internal/adminapi   # 输出到 web/admin/src/lib/api-types.ts
 ADMIN_BACKEND=http://127.0.0.1:3000 ADMIN_ORIGIN=https://music.example.com pnpm dev
 ```
 
-`web/admin/src/components/ui` 下的基础组件来自 shadcn/ui 官方 registry，请用 `pnpm dlx shadcn@latest add <组件名>`
-添加或更新，不要手工修改。唯一的本地改动是 Select 下拉层上的 CSP `nonce`。如果 CLI 生成了
-`import { cn } from "cn"`，请改为 `@/lib/utils`，不要安装无关的 `cn` 包。
+`web/admin/src/components/ui` 下的基础组件为精简后的 Tailwind + Radix UI 封装（源自 shadcn/ui 并裁剪了未使用的子组件）。修改时请保留 `select.tsx` 中 `SelectPrimitive.Viewport` 上的 CSP `nonce`，并避免引入内联 `style` 属性。
 
 发布工作流根据版本标签构建并校验发行包，然后发布多架构 Linux 容器镜像。本地构建 Docker 归档需要支持 Docker 导出器的 Buildx 构建器。
 
