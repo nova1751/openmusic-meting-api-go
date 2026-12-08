@@ -11,8 +11,8 @@ export const DEFAULT_FM_REFRESH = 15
 export const MIN_FM_REFRESH = 5
 export const MAX_FM_REFRESH = 120
 
-export type GatewayServer = 'netease' | 'tencent'
-export type GatewayCollectionType = 'playlist' | 'album'
+export type GatewayServer = 'netease' | 'tencent' | 'kugou' | 'qishui'
+export type GatewayCollectionType = 'playlist' | 'album' | 'song'
 
 export interface QualityOption {
   value: string
@@ -27,7 +27,7 @@ const COMMON_QUALITIES: QualityOption[] = [
 
 const NETEASE_EXTRA_QUALITIES: QualityOption[] = [
   { value: 'higher', label: '较高（192k · 仅网易云）' },
-  { value: 'hires', label: 'Hi-Res（仅网易云）' },
+  { value: 'hires', label: 'Hi-Res（网易云 / 酷狗）' },
   { value: 'jyeffect', label: '高清臻音（仅网易云）' },
   { value: 'sky', label: '沉浸环绕声（仅网易云）' },
   { value: 'jymaster', label: '超清母带（仅网易云）' },
@@ -35,8 +35,25 @@ const NETEASE_EXTRA_QUALITIES: QualityOption[] = [
 ]
 
 const TENCENT_EXTRA_QUALITIES: QualityOption[] = [
-  { value: 'atmos', label: '臻品全景声（仅 QQ 音乐）' },
-  { value: 'master', label: '臻品母带（仅 QQ 音乐）' },
+  { value: 'atmos', label: '臻品全景声（QQ / 酷狗 / 汽水）' },
+  { value: 'master', label: '臻品母带（QQ / 酷狗）' },
+]
+
+const KUGOU_EXTRA_QUALITIES: QualityOption[] = [
+  { value: 'hires', label: 'Hi-Res（酷狗）' },
+  { value: 'atmos', label: '蝰蛇全景声 2.0（酷狗）' },
+  { value: 'master', label: '母带（酷狗）' },
+  { value: 'viper_atmos', label: '蝰蛇全景声（viper_atmos）' },
+  { value: 'viper_tape', label: '蝰蛇母带（viper_tape）' },
+  { value: 'viper_clear', label: '蝰蛇超清（viper_clear）' },
+  { value: 'viper_hifi', label: '蝰蛇 HiFi（viper_hifi）' },
+  { value: 'acappella', label: '人声伴奏（acappella）' },
+  { value: 'multitrack', label: '多轨音质（multitrack）' },
+]
+
+const QISHUI_EXTRA_QUALITIES: QualityOption[] = [
+  { value: 'atmos', label: '全景声（汽水）' },
+  { value: 'studio', label: '录音室音质（仅汽水）' },
 ]
 
 export const GLOBAL_QUALITY_OPTIONS: QualityOption[] = [
@@ -44,22 +61,47 @@ export const GLOBAL_QUALITY_OPTIONS: QualityOption[] = [
   ...COMMON_QUALITIES,
   ...NETEASE_EXTRA_QUALITIES,
   ...TENCENT_EXTRA_QUALITIES,
+  { value: 'studio', label: '录音室音质（仅汽水）' },
 ]
 
 export function collectionQualityOptions(server: GatewayServer): QualityOption[] {
+  const extra =
+    server === 'netease'
+      ? NETEASE_EXTRA_QUALITIES
+      : server === 'tencent'
+        ? TENCENT_EXTRA_QUALITIES
+        : server === 'kugou'
+          ? KUGOU_EXTRA_QUALITIES
+          : QISHUI_EXTRA_QUALITIES
   return [
     { value: DEFAULT_QUALITY_SENTINEL, label: '跟随全局默认' },
     ...COMMON_QUALITIES,
-    ...(server === 'netease' ? NETEASE_EXTRA_QUALITIES : TENCENT_EXTRA_QUALITIES),
+    ...extra,
   ]
 }
 
-const NETEASE_QUALITY_SET = new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'higher', 'hires', 'jyeffect', 'sky', 'jymaster', 'dolby'])
-const TENCENT_QUALITY_SET = new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'atmos', 'master'])
+const QUALITY_SETS: Record<GatewayServer, Set<string>> = {
+  netease: new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'higher', 'hires', 'jyeffect', 'sky', 'jymaster', 'dolby']),
+  tencent: new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'atmos', 'master']),
+  kugou: new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'hires', 'atmos', 'master', 'viper_atmos', 'viper_tape', 'viper_clear', 'viper_hifi', 'acappella', 'multitrack']),
+  qishui: new Set(['', 'standard', '128', 'exhigh', '320', 'lossless', 'flac', 'atmos', 'studio']),
+}
 
 export function isQualityValidForServer(server: GatewayServer, quality: string): boolean {
-  const normalized = quality.trim().toLowerCase()
-  return server === 'netease' ? NETEASE_QUALITY_SET.has(normalized) : TENCENT_QUALITY_SET.has(normalized)
+  return QUALITY_SETS[server].has(quality.trim().toLowerCase())
+}
+
+export const GATEWAY_SERVER_LABELS: Record<GatewayServer, string> = {
+  netease: '网易云音乐',
+  tencent: 'QQ 音乐',
+  kugou: '酷狗音乐',
+  qishui: '汽水音乐',
+}
+
+export const GATEWAY_TYPE_LABELS: Record<GatewayCollectionType, string> = {
+  playlist: '歌单',
+  album: '专辑',
+  song: '单曲',
 }
 
 export function isValidHttpsOrigin(raw: string): boolean {
@@ -114,7 +156,7 @@ export function parseCollectionLink(raw: string): ParsedCollectionLink | null {
   const fullPath = `${parsed.pathname}${parsed.hash}`.toLowerCase()
 
   if (host === 'music.163.com' || host.endsWith('.music.163.com')) {
-    // Handle both /playlist?id=123 and /#/playlist?id=123 (and /album?id=123).
+    // Handle /playlist?id=123, /album?id=123, /song?id=123 and hash variants.
     let id = parsed.searchParams.get('id')?.trim() ?? ''
     if (!id && parsed.hash.includes('?')) {
       const hashQuery = parsed.hash.slice(parsed.hash.indexOf('?') + 1)
@@ -123,6 +165,9 @@ export function parseCollectionLink(raw: string): ParsedCollectionLink | null {
     if (!id || !/^\d+$/.test(id)) return null
     if (fullPath.includes('/album')) {
       return { server: 'netease', type: 'album', id }
+    }
+    if (fullPath.includes('/song')) {
+      return { server: 'netease', type: 'song', id }
     }
     if (fullPath.includes('/playlist')) {
       return { server: 'netease', type: 'playlist', id }
@@ -135,9 +180,41 @@ export function parseCollectionLink(raw: string): ParsedCollectionLink | null {
     if (queryId && /^\d+$/.test(queryId) && (fullPath.includes('taoge') || fullPath.includes('playlist'))) {
       return { server: 'tencent', type: 'playlist', id: queryId }
     }
-    const match = parsed.pathname.match(/\/playlist\/(\d+)(?:\/|$)/i)
-    if (match?.[1]) {
-      return { server: 'tencent', type: 'playlist', id: match[1] }
+    const plMatch = parsed.pathname.match(/\/playlist\/(\d+)(?:\/|$)/i)
+    if (plMatch?.[1]) {
+      return { server: 'tencent', type: 'playlist', id: plMatch[1] }
+    }
+    const songMatch = parsed.pathname.match(/\/songDetail\/([A-Za-z0-9]+)(?:\/|$)/i)
+    if (songMatch?.[1]) {
+      return { server: 'tencent', type: 'song', id: songMatch[1] }
+    }
+    return null
+  }
+
+  if (host === 'kugou.com' || host.endsWith('.kugou.com')) {
+    const gcid = (parsed.searchParams.get('global_collection_id') || parsed.searchParams.get('global_specialid') || '').trim()
+    if (gcid) {
+      return { server: 'kugou', type: 'playlist', id: gcid }
+    }
+    const specialId = parsed.searchParams.get('specialid')?.trim() ?? ''
+    if (/^\d+$/.test(specialId)) {
+      return { server: 'kugou', type: 'playlist', id: specialId }
+    }
+    const listMatch = parsed.pathname.match(/\/songlist\/([^/]+)/i)
+    if (listMatch?.[1]) {
+      return { server: 'kugou', type: 'playlist', id: listMatch[1] }
+    }
+    return null
+  }
+
+  if (host === 'music.douyin.com' || host === 'qishui.douyin.com' || host.endsWith('.qishui.com') || host === 'qishui.com') {
+    const playlistId = parsed.searchParams.get('playlist_id')?.trim() ?? ''
+    if (/^\d+$/.test(playlistId)) {
+      return { server: 'qishui', type: 'playlist', id: playlistId }
+    }
+    const trackId = parsed.searchParams.get('track_id')?.trim() ?? ''
+    if (/^\d+$/.test(trackId)) {
+      return { server: 'qishui', type: 'song', id: trackId }
     }
     return null
   }
@@ -148,13 +225,13 @@ export function parseCollectionLink(raw: string): ParsedCollectionLink | null {
 const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 
 const collectionSchema = z.object({
-  server: z.enum(['netease', 'tencent']),
-  type: z.enum(['playlist', 'album']),
-  id: z.string().trim().min(1, '请输入歌单或专辑 ID').max(256, 'ID 长度不能超过 256 个字符'),
+  server: z.enum(['netease', 'tencent', 'kugou', 'qishui']),
+  type: z.enum(['playlist', 'album', 'song']),
+  id: z.string().trim().min(1, '请输入歌单、专辑或单曲 ID').max(256, 'ID 长度不能超过 256 个字符'),
   quality: z.string(),
 }).superRefine((value, ctx) => {
-  if (value.server === 'tencent' && value.type === 'album') {
-    ctx.addIssue({ code: 'custom', path: ['type'], message: 'QQ 音乐仅支持歌单（playlist）' })
+  if (value.server !== 'netease' && value.type === 'album') {
+    ctx.addIssue({ code: 'custom', path: ['type'], message: '仅网易云音乐支持专辑（album）' })
   }
   if (!isQualityValidForServer(value.server, value.quality)) {
     ctx.addIssue({ code: 'custom', path: ['quality'], message: '该平台不支持所选音质档位' })
@@ -182,6 +259,8 @@ export const siteGatewaySchema = z.object({
   fmEnabled: z.boolean(),
   fmNetease: z.boolean(),
   fmTencent: z.boolean(),
+  fmKugou: z.boolean(),
+  fmQishui: z.boolean(),
   fmRefreshMinutes: fmRefreshSchema,
   fmQuality: z.string(),
   collections: z.array(collectionSchema).max(MAX_COLLECTIONS, `最多配置 ${MAX_COLLECTIONS} 个白名单条目`),
@@ -229,6 +308,8 @@ export const siteGatewaySchema = z.object({
     const fmServers: GatewayServer[] = []
     if (values.fmNetease) fmServers.push('netease')
     if (values.fmTencent) fmServers.push('tencent')
+    if (values.fmKugou) fmServers.push('kugou')
+    if (values.fmQishui) fmServers.push('qishui')
     if (fmServers.length === 0) {
       ctx.addIssue({ code: 'custom', path: ['fmEnabled'], message: '启用公开共享 FM 池时，请至少选择一个音乐平台' })
     }
@@ -269,6 +350,8 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
       fmEnabled: false,
       fmNetease: true,
       fmTencent: false,
+      fmKugou: false,
+      fmQishui: false,
       fmRefreshMinutes: String(DEFAULT_FM_REFRESH),
       fmQuality: '',
       collections: [{ server: 'netease', type: 'playlist', id: '', quality: '' }],
@@ -286,6 +369,8 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
     fmEnabled: Boolean(cfg.fm?.enabled),
     fmNetease: fmServers.includes('netease'),
     fmTencent: fmServers.includes('tencent'),
+    fmKugou: fmServers.includes('kugou'),
+    fmQishui: fmServers.includes('qishui'),
     fmRefreshMinutes: String(cfg.fm?.refreshMinutes || DEFAULT_FM_REFRESH),
     fmQuality: cfg.fm?.quality || '',
     collections: cfg.collections.map(c => ({
@@ -304,6 +389,8 @@ export function formValuesToRequest(values: SiteGatewayFormValues, clientIPHeade
   const fmServers: GatewayServer[] = []
   if (values.fmNetease) fmServers.push('netease')
   if (values.fmTencent) fmServers.push('tencent')
+  if (values.fmKugou) fmServers.push('kugou')
+  if (values.fmQishui) fmServers.push('qishui')
   return {
     origins: parseOriginsLines(values.originsText),
     defaultQuality: values.defaultQuality.trim().toLowerCase(),
@@ -322,7 +409,7 @@ export function formValuesToRequest(values: SiteGatewayFormValues, clientIPHeade
     },
     collections: values.collections.map(c => ({
       server: c.server,
-      type: c.server === 'tencent' ? 'playlist' : c.type,
+      type: c.server !== 'netease' && c.type === 'album' ? 'playlist' : c.type,
       id: c.id.trim(),
       ...(c.quality.trim() ? { quality: c.quality.trim().toLowerCase() } : {}),
     })),

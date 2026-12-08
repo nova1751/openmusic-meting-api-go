@@ -60,6 +60,7 @@ func audioLink(value any) string {
 		target, err := url.Parse(strings.TrimSpace(value))
 		if err == nil && target.Hostname() != "" && target.User == nil &&
 			(target.Scheme == "https" || target.Scheme == "http") {
+			target.Scheme = "https"
 			return target.String()
 		}
 	}

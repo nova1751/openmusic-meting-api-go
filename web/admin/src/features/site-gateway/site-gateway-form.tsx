@@ -24,6 +24,8 @@ import {
   DEFAULT_QUALITY_SENTINEL,
   DEFAULT_RPM,
   formValuesToRequest,
+  GATEWAY_SERVER_LABELS,
+  GATEWAY_TYPE_LABELS,
   GLOBAL_QUALITY_OPTIONS,
   isQualityValidForServer,
   MAX_COLLECTIONS,
@@ -118,10 +120,10 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
     await copyText(url, '已复制公开 FM 调用地址')
   }
 
-  async function probeTarget(probeKey: string, server: GatewayServer, type: 'playlist' | 'album' | 'fm', id = '') {
+  async function probeTarget(probeKey: string, server: GatewayServer, type: 'playlist' | 'album' | 'song' | 'fm', id = '') {
     const cleanID = id.trim()
     if (type !== 'fm' && !cleanID) {
-      toast.error('请先填写歌单或专辑 ID')
+      toast.error('请先填写歌单、专辑或单曲 ID')
       return
     }
     setProbingKey(probeKey)
@@ -147,9 +149,9 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
     <form onSubmit={form.handleSubmit(handleSave)} noValidate className="flex flex-col gap-6">
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>歌单白名单与音质控制</CardTitle>
+          <CardTitle>白名单资源与音质控制</CardTitle>
           <CardDescription>
-            只放行此处登记的歌单 / 专辑及其内部曲目的音频、封面与歌词；可单独为某个歌单指定最高音质。
+            只放行此处登记的歌单 / 专辑 / 单曲及其内部曲目的音频、封面与歌词；支持四平台，并可按条目单独指定最高音质。
           </CardDescription>
           <CardAction>
             <Button
@@ -225,7 +227,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                               onValueChange={next => {
                                 const nextServer = next as GatewayServer
                                 field.onChange(nextServer)
-                                if (nextServer === 'tencent' && form.getValues(`collections.${index}.type`) === 'album') {
+                                if (nextServer !== 'netease' && form.getValues(`collections.${index}.type`) === 'album') {
                                   form.setValue(`collections.${index}.type`, 'playlist', { shouldDirty: true, shouldValidate: true })
                                 }
                                 const currentQuality = form.getValues(`collections.${index}.quality`)
@@ -240,6 +242,8 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                               <SelectContent>
                                 <SelectItem value="netease">网易云音乐</SelectItem>
                                 <SelectItem value="tencent">QQ 音乐</SelectItem>
+                                <SelectItem value="kugou">酷狗音乐</SelectItem>
+                                <SelectItem value="qishui">汽水音乐</SelectItem>
                               </SelectContent>
                             </Select>
                           )}
@@ -255,14 +259,14 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                             <Select
                               value={field.value}
                               onValueChange={next => field.onChange(next as GatewayCollectionType)}
-                              disabled={server === 'tencent'}
                             >
                               <SelectTrigger id={`collection-type-${index}`} className="w-full">
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
                                 <SelectItem value="playlist">歌单</SelectItem>
-                                <SelectItem value="album" disabled={server === 'tencent'}>
+                                <SelectItem value="song">单曲</SelectItem>
+                                <SelectItem value="album" disabled={server !== 'netease'}>
                                   专辑
                                 </SelectItem>
                               </SelectContent>
@@ -272,7 +276,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                       </Field>
 
                       <Field data-invalid={Boolean(idError) || undefined}>
-                        <FieldLabel htmlFor={`collection-id-${index}`}>歌单 / 专辑 ID</FieldLabel>
+                        <FieldLabel htmlFor={`collection-id-${index}`}>歌单 / 专辑 / 单曲 ID</FieldLabel>
                         <Controller
                           control={form.control}
                           name={`collections.${index}.id`}
@@ -280,7 +284,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                             <Input
                               {...field}
                               id={`collection-id-${index}`}
-                              placeholder="填写 ID 或粘贴网易云/QQ 链接"
+                              placeholder="填写 ID 或粘贴网易云/QQ/酷狗/汽水链接"
                               aria-invalid={Boolean(idError)}
                               onPaste={event => {
                                 const pasted = event.clipboardData.getData('text')
@@ -294,7 +298,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                                   form.setValue(`collections.${index}.quality`, '', { shouldDirty: true })
                                 }
                                 field.onChange(extracted.id)
-                                toast.success(`已自动提取${extracted.server === 'netease' ? '网易云' : 'QQ 音乐'}${extracted.type === 'album' ? '专辑' : '歌单'} ID：${extracted.id}`)
+                                toast.success(`已自动提取${GATEWAY_SERVER_LABELS[extracted.server]}${GATEWAY_TYPE_LABELS[extracted.type]} ID：${extracted.id}`)
                               }}
                               onBlur={event => {
                                 field.onBlur()
@@ -307,7 +311,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                                   form.setValue(`collections.${index}.quality`, '', { shouldDirty: true })
                                 }
                                 field.onChange(extracted.id)
-                                toast.success(`已自动提取${extracted.server === 'netease' ? '网易云' : 'QQ 音乐'}${extracted.type === 'album' ? '专辑' : '歌单'} ID：${extracted.id}`)
+                                toast.success(`已自动提取${GATEWAY_SERVER_LABELS[extracted.server]}${GATEWAY_TYPE_LABELS[extracted.type]} ID：${extracted.id}`)
                               }}
                             />
                           )}
@@ -417,6 +421,8 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
               {([
                 { server: 'netease', title: '网易云音乐 FM', switchLabel: '开放网易云音乐 FM', name: 'fmNetease' },
                 { server: 'tencent', title: 'QQ 音乐 FM', switchLabel: '开放 QQ 音乐 FM', name: 'fmTencent' },
+                { server: 'kugou', title: '酷狗音乐 FM', switchLabel: '开放酷狗音乐 FM', name: 'fmKugou' },
+                { server: 'qishui', title: '汽水音乐 FM', switchLabel: '开放汽水音乐 FM', name: 'fmQishui' },
               ] as const).map(item => {
                 const probeKey = `fm:${item.server}`
                 const probe = probeResults[probeKey]

@@ -124,3 +124,21 @@ func TestLyricsUnescapesHTMLEntitiesAndResilientCatalog(t *testing.T) {
 		t.Fatalf("numeric song lookup mismatch: %+v err=%v", numSong.Items, err)
 	}
 }
+
+func TestSearchPagination(t *testing.T) {
+	c := New(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		param := body["req"].(map[string]any)["param"].(map[string]any)
+		if param["page_num"] != float64(3) || param["num_per_page"] != float64(10) {
+			t.Fatalf("unexpected tencent search pagination: %+v", param)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"req":{"data":{"body":{"song":{"list":[{"mid":"M3","name":"Page3"}]}}}}}`))}, nil
+	})})
+	res, err := c.Lookup(t.Context(), music.Request{Type: "search", ID: "周杰伦", Page: music.Pagination{Explicit: true, Limit: 10, Offset: 20}})
+	if err != nil || len(res.Items) != 1 || res.Items[0].ID != "M3" {
+		t.Fatalf("search page 3: %+v err=%v", res.Items, err)
+	}
+}

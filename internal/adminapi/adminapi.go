@@ -304,8 +304,8 @@ type BackupStatus struct {
 // Site gateway
 
 type SiteGatewayCollection struct {
-	Server  string `json:"server" tstype:"'netease' | 'tencent'"`
-	Type    string `json:"type" tstype:"'playlist' | 'album'"`
+	Server  string `json:"server" tstype:"Platform"`
+	Type    string `json:"type" tstype:"'playlist' | 'album' | 'song'"`
 	ID      string `json:"id"`
 	Quality string `json:"quality,omitempty"`
 }
@@ -318,7 +318,7 @@ type SiteGatewayRateLimit struct {
 
 type SiteGatewayFM struct {
 	Enabled        bool     `json:"enabled"`
-	Servers        []string `json:"servers" tstype:"('netease' | 'tencent')[]"`
+	Servers        []string `json:"servers" tstype:"Platform[]"`
 	RefreshMinutes int      `json:"refreshMinutes"`
 	Quality        string   `json:"quality"`
 }
@@ -357,8 +357,8 @@ type UpdateSiteGatewayRequest struct {
 }
 
 type TestSiteGatewayTargetRequest struct {
-	Server string `json:"server" tstype:"'netease' | 'tencent'"`
-	Type   string `json:"type" tstype:"'playlist' | 'album' | 'fm'"`
+	Server string `json:"server" tstype:"Platform"`
+	Type   string `json:"type" tstype:"'playlist' | 'album' | 'song' | 'fm'"`
 	ID     string `json:"id,omitempty"`
 }
 

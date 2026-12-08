@@ -118,13 +118,19 @@ func songList(data providerhttp.Object) []any {
 }
 
 func (c *Client) search(ctx context.Context, req music.Request) (music.Result, error) {
+	pageNum, pageSize := int64(1), int64(30)
+	if req.Page.Explicit {
+		pageSize = req.Page.Limit
+		pageNum = req.Page.Offset/req.Page.Limit + 1
+	}
+	pageStr, sizeStr := strconv.FormatInt(pageNum, 10), strconv.FormatInt(pageSize, 10)
 	if req.Type == "search" {
 		res, err := c.call(ctx, request{address: "https://songsearch.kugou.com/song_search_v2", cookie: req.Cookie,
-			params: map[string]string{"keyword": req.ID, "page": "1", "pagesize": "30", "platform": "WebFilter", "filter": "2"}})
+			params: map[string]string{"keyword": req.ID, "page": pageStr, "pagesize": sizeStr, "platform": "WebFilter", "filter": "2"}})
 		return music.Result{Items: songs(songList(res))}, err
 	}
 	res, err := c.call(ctx, request{address: gateway + "/v1/search/special", router: "complexsearch.kugou.com", cookie: req.Cookie, profile: lite,
-		params: map[string]string{"keyword": req.ID, "page": "1", "pagesize": "30", "platform": "AndroidFilter"}})
+		params: map[string]string{"keyword": req.ID, "page": pageStr, "pagesize": sizeStr, "platform": "AndroidFilter"}})
 	if err != nil {
 		return music.Result{}, err
 	}

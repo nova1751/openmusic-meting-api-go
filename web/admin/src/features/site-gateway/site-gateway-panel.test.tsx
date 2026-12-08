@@ -88,7 +88,7 @@ describe('SiteGatewayPanel', () => {
     expect(screen.getByLabelText('反代真实 IP 请求头')).toBeDisabled()
 
     await user.click(screen.getByRole('button', { name: /添加条目/ }))
-    const idInputs = screen.getAllByLabelText('歌单 / 专辑 ID')
+    const idInputs = screen.getAllByLabelText('歌单 / 专辑 / 单曲 ID')
     expect(idInputs).toHaveLength(2)
     await user.type(idInputs[1], '222')
 
@@ -143,19 +143,19 @@ describe('SiteGatewayPanel', () => {
 
   it('extracts platform, type, and id from pasted share links and probes connectivity live', async () => {
     const { puts, user } = renderPanel()
-    const firstId = await screen.findByLabelText('歌单 / 专辑 ID')
+    const firstId = await screen.findByLabelText('歌单 / 专辑 / 单曲 ID')
     await user.clear(firstId)
     await user.click(firstId)
-    await user.paste('https://y.qq.com/n/ryqq/playlist/9030453907')
+    await user.paste('https://music.163.com/#/song?id=452804393')
 
-    expect(firstId).toHaveValue('9030453907')
+    expect(firstId).toHaveValue('452804393')
 
     await user.click(screen.getByRole('button', { name: '探测第 1 项连通性' }))
     expect(await screen.findByText(/连通正常 · 24 首（示例：晴天 - 周杰伦） · 88 ms/)).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '保存并热生效' }))
     await waitFor(() => expect(puts).toHaveLength(1))
-    expect(puts[0].collections[0]).toEqual({ server: 'tencent', type: 'playlist', id: '9030453907', quality: 'standard' })
+    expect(puts[0].collections[0]).toEqual({ server: 'netease', type: 'song', id: '452804393', quality: 'standard' })
   })
 
   it('resets database override back to file configuration after confirmation', async () => {

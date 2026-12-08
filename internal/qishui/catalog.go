@@ -217,17 +217,22 @@ func tracks(raw []any) []music.Item {
 }
 
 func (c *Client) search(ctx context.Context, req music.Request) (music.Result, error) {
+	limit, offset := int64(30), int64(0)
+	if req.Page.Explicit {
+		limit, offset = req.Page.Limit, req.Page.Offset
+	}
+	limitStr, offsetStr := strconv.FormatInt(limit, 10), strconv.FormatInt(offset, 10)
 	if fingerprint(req.Cookie) {
 		res, err := c.request(ctx, upstreamRequest{endpoint: pcHost + "/luna/pc/search/track", cookie: req.Cookie,
-			query: c.params(false, url.Values{"q": {req.ID}, "cursor": {"0"}, "count": {"30"}, "search_method": {"input"}})})
+			query: c.params(false, url.Values{"q": {req.ID}, "cursor": {offsetStr}, "count": {limitStr}, "search_method": {"input"}})})
 		if err == nil {
 			return music.Result{Items: tracks(collectMedia(res))}, nil
 		}
 	}
 	res, err := c.request(ctx, upstreamRequest{endpoint: webHost + "/v2/search/type",
-		query: url.Values{"keyword": {req.ID}, "search_type": {"music"}, "limit": {"30"}, "real_offset": {"0"}, "search_source": {"qishui"}}})
+		query: url.Values{"keyword": {req.ID}, "search_type": {"music"}, "limit": {limitStr}, "real_offset": {offsetStr}, "search_source": {"qishui"}}})
 	found := tracks(res.Object("data").List("list"))
-	return music.Result{Items: found[:min(30, len(found))]}, err
+	return music.Result{Items: found[:min(int(limit), len(found))]}, err
 }
 
 func (c *Client) searchPlaylists(ctx context.Context, req music.Request) (music.Result, error) {
@@ -235,7 +240,16 @@ func (c *Client) searchPlaylists(ctx context.Context, req music.Request) (music.
 	if strings.TrimSpace(req.ID) == "" {
 		return music.Result{Items: items}, nil
 	}
-	q := c.params(false, url.Values{"q": {strings.TrimSpace(req.ID)}, "cursor": {"0"}, "search_method": {"input"}})
+	limit, offset := int64(30), int64(0)
+	if req.Page.Explicit {
+		limit, offset = req.Page.Limit, req.Page.Offset
+	}
+	q := c.params(false, url.Values{
+		"q":             {strings.TrimSpace(req.ID)},
+		"cursor":        {strconv.FormatInt(offset, 10)},
+		"count":         {strconv.FormatInt(limit, 10)},
+		"search_method": {"input"},
+	})
 	seen := map[string]bool{}
 	var lastErr error
 	for _, endpoint := range []string{"/luna/pc/search/playlist", "/luna/pc/search/mixed"} {

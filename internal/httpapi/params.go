@@ -32,7 +32,8 @@ func valueOr(v, fallback string) string {
 const maxSafeInteger = 1<<53 - 1
 
 func pagination(q url.Values, req music.Request) (music.Pagination, error) {
-	if req.Platform != "netease" || (req.Type != "search" && req.Type != "dj") {
+	supported := req.Type == "search" || req.Type == "search_playlist" || (req.Platform == "netease" && req.Type == "dj")
+	if !supported {
 		return music.Pagination{}, nil
 	}
 	if !q.Has("limit") && !q.Has("page") && !q.Has("offset") {

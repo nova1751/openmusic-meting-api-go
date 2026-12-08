@@ -49,3 +49,17 @@ func TestPlaylistPaginatesCursorAndUpgradesHTTPURLs(t *testing.T) {
 		t.Fatalf("unexpected items: %+v", res.Items)
 	}
 }
+
+func TestSearchPagination(t *testing.T) {
+	client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("limit") != "10" || q.Get("real_offset") != "20" {
+			t.Fatalf("unexpected qishui search pagination: %v", q)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":{"list":[{"track":{"id":"999","name":"Page3","author_name":"Singer"}}]}}`))}, nil
+	})}, nil)
+	res, err := client.Lookup(t.Context(), music.Request{Type: "search", ID: "test", Page: music.Pagination{Explicit: true, Limit: 10, Offset: 20}})
+	if err != nil || len(res.Items) != 1 || res.Items[0].ID != "999" {
+		t.Fatalf("qishui search page 3: %+v err=%v", res.Items, err)
+	}
+}

@@ -50,11 +50,16 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 	if req.Type == "search_playlist" {
 		searchType = 3
 	}
+	pageNum, numPerPage := int64(1), int64(30)
+	if req.Page.Explicit {
+		numPerPage = req.Page.Limit
+		pageNum = req.Page.Offset/req.Page.Limit + 1
+	}
 	uin := first(cookieField(req.Cookie, "uin"), cookieField(req.Cookie, "wxuin"))
 	key := first(cookieField(req.Cookie, "qqmusic_key"), cookieField(req.Cookie, "qm_keyst"))
 	payload := map[string]any{
 		"req": map[string]any{"method": "DoSearchForQQMusicDesktop", "module": "music.search.SearchCgiService",
-			"param": map[string]any{"query": req.ID, "page_num": 1, "num_per_page": 30, "search_type": searchType}},
+			"param": map[string]any{"query": req.ID, "page_num": pageNum, "num_per_page": numPerPage, "search_type": searchType}},
 		"comm": map[string]any{"uin": uin, "format": "json", "ct": 24, "cv": 0, "authst": key},
 	}
 	var reply struct {
@@ -84,7 +89,7 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 	}
 	if searchType == 3 {
 		q := url.Values{"remoteplace": {"txt.yqq.playlist"}, "query": {req.ID},
-			"page_no": {"0"}, "num_per_page": {"30"}, "format": {"json"}}
+			"page_no": {strconv.FormatInt(pageNum-1, 10)}, "num_per_page": {strconv.FormatInt(numPerPage, 10)}, "format": {"json"}}
 		var fallback struct {
 			Data struct {
 				List []playlistHit `json:"list"`
@@ -95,7 +100,7 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 		}
 		return playlists(fallback.Data.List)
 	}
-	q := url.Values{"p": {"1"}, "n": {"30"}, "w": {req.ID}, "format": {"json"}}
+	q := url.Values{"p": {strconv.FormatInt(pageNum, 10)}, "n": {strconv.FormatInt(numPerPage, 10)}, "w": {req.ID}, "format": {"json"}}
 	var fallback struct {
 		Data struct {
 			Song struct {

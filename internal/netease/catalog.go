@@ -243,6 +243,9 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 	switch req.Type {
 	case "search_playlist":
 		kind = 1000
+		if req.Page.Explicit {
+			limit, offset = req.Page.Limit, req.Page.Offset
+		}
 	case "search_dj":
 		kind = 1009
 	default:

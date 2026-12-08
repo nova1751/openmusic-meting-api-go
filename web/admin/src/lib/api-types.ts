@@ -253,8 +253,8 @@ export interface BackupStatus {
   keyInDir: boolean;
 }
 export interface SiteGatewayCollection {
-  server: 'netease' | 'tencent';
-  type: 'playlist' | 'album';
+  server: Platform;
+  type: 'playlist' | 'album' | 'song';
   id: string;
   quality?: string;
 }
@@ -265,7 +265,7 @@ export interface SiteGatewayRateLimit {
 }
 export interface SiteGatewayFM {
   enabled: boolean;
-  servers: ('netease' | 'tencent')[];
+  servers: Platform[];
   refreshMinutes: number /* int */;
   quality: string;
 }
@@ -300,8 +300,8 @@ export interface UpdateSiteGatewayRequest {
   fm: SiteGatewayFM;
 }
 export interface TestSiteGatewayTargetRequest {
-  server: 'netease' | 'tencent';
-  type: 'playlist' | 'album' | 'fm';
+  server: Platform;
+  type: 'playlist' | 'album' | 'song' | 'fm';
   id?: string;
 }
 export interface TestSiteGatewayTargetResponse {

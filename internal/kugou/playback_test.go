@@ -103,3 +103,20 @@ func TestMapSongCarriesAlbumAudioIDAndLyricStripsBOM(t *testing.T) {
 		t.Fatalf("bom lyric: %q err=%v", res.Lyrics.Lyric, err)
 	}
 }
+
+func TestSearchPaginationAndHTTPSAudioLink(t *testing.T) {
+	if got := audioLink("http://fs.ios.kugou.com/a.mp3"); got != "https://fs.ios.kugou.com/a.mp3" {
+		t.Fatalf("expected https upgrade, got %q", got)
+	}
+	client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		if q.Get("page") != "3" || q.Get("pagesize") != "15" {
+			t.Fatalf("unexpected kugou search pagination: %v", q)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"data":{"info":[{"hash":"0123456789abcdef0123456789abcdef","songname":"P3"}]}}`))}, nil
+	})})
+	res, err := client.Lookup(t.Context(), music.Request{Platform: "kugou", Type: "search", ID: "test", Page: music.Pagination{Explicit: true, Limit: 15, Offset: 30}})
+	if err != nil || len(res.Items) != 1 || res.Items[0].Title != "P3" {
+		t.Fatalf("kugou search page 3: %+v err=%v", res.Items, err)
+	}
+}

@@ -277,14 +277,19 @@ func (a *Admin) testSiteGatewayTarget(w http.ResponseWriter, r *http.Request, _ 
 	server := strings.ToLower(strings.TrimSpace(input.Server))
 	kind := strings.ToLower(strings.TrimSpace(input.Type))
 	id := strings.TrimSpace(input.ID)
-	if server != "netease" && server != "tencent" {
-		writeError(w, http.StatusBadRequest, "仅支持探测网易云音乐（netease）与 QQ 音乐（tencent）")
+	if !music.KnownPlatform(server) {
+		writeError(w, http.StatusBadRequest, "仅支持探测网易云（netease）、QQ（tencent）、酷狗（kugou）与汽水（qishui）")
 		return
 	}
 	switch kind {
 	case "playlist":
 		if id == "" || len(id) > 256 {
 			writeError(w, http.StatusBadRequest, "请先填写有效的歌单 ID")
+			return
+		}
+	case "song":
+		if id == "" || len(id) > 256 {
+			writeError(w, http.StatusBadRequest, "请先填写有效的单曲 ID")
 			return
 		}
 	case "album":
@@ -295,7 +300,7 @@ func (a *Admin) testSiteGatewayTarget(w http.ResponseWriter, r *http.Request, _ 
 	case "fm":
 		id = ""
 	default:
-		writeError(w, http.StatusBadRequest, "仅支持探测歌单（playlist）、专辑（album）或共享 FM（fm）")
+		writeError(w, http.StatusBadRequest, "仅支持探测歌单（playlist）、单曲（song）、专辑（album）或共享 FM（fm）")
 		return
 	}
 	if a.siteGateway.Probe == nil {
@@ -366,18 +371,18 @@ func validateSiteGatewayInput(cfg sitegateway.Config) string {
 		kind := strings.ToLower(strings.TrimSpace(c.Type))
 		id := strings.TrimSpace(c.ID)
 		quality := strings.ToLower(strings.TrimSpace(c.Quality))
-		if server != "netease" && server != "tencent" {
-			return "站点网关目前仅支持网易云音乐（netease）与 QQ 音乐（tencent）"
+		if !music.KnownPlatform(server) {
+			return "站点网关仅支持网易云（netease）、QQ（tencent）、酷狗（kugou）与汽水（qishui）"
 		}
-		if kind != "playlist" && !(server == "netease" && kind == "album") {
-			return "QQ 音乐仅支持歌单（playlist），网易云音乐支持歌单（playlist）与专辑（album）"
+		if kind != "playlist" && kind != "song" && !(server == "netease" && kind == "album") {
+			return "仅网易云音乐支持专辑（album），其他平台支持歌单（playlist）与单曲（song）"
 		}
 		if id == "" || len(id) > 256 {
-			return "歌单或专辑 ID 不能为空，且不能超过 256 个字符"
+			return "歌单、专辑或单曲 ID 不能为空，且不能超过 256 个字符"
 		}
 		key := server + ":" + kind + ":" + id
 		if seen[key] {
-			return "白名单中存在重复的歌单或专辑条目：" + id
+			return "白名单中存在重复条目：" + id
 		}
 		seen[key] = true
 		if quality != "" && !music.ValidQuality(server, quality) {
@@ -395,8 +400,8 @@ func validateSiteGatewayInput(cfg sitegateway.Config) string {
 		fmQuality := strings.ToLower(strings.TrimSpace(cfg.FM.Quality))
 		for _, rawServer := range cfg.FM.Servers {
 			s := strings.ToLower(strings.TrimSpace(rawServer))
-			if s != "netease" && s != "tencent" {
-				return "公开共享 FM 池目前仅支持网易云音乐（netease）与 QQ 音乐（tencent）"
+			if !music.KnownPlatform(s) {
+				return "公开共享 FM 池仅支持网易云（netease）、QQ（tencent）、酷狗（kugou）与汽水（qishui）"
 			}
 			if cfg.FM.Enabled {
 				if fmQuality != "" {

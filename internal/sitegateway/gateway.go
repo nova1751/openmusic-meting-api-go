@@ -229,8 +229,8 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		c.ID = strings.TrimSpace(c.ID)
 		c.Quality = strings.ToLower(strings.TrimSpace(c.Quality))
 		key := collectionKey(c)
-		if (c.Server != "netease" && c.Server != "tencent") ||
-			(c.Type != "playlist" && !(c.Server == "netease" && c.Type == "album")) ||
+		if !music.KnownPlatform(c.Server) ||
+			(c.Type != "playlist" && c.Type != "song" && !(c.Server == "netease" && c.Type == "album")) ||
 			c.ID == "" || len(c.ID) > 256 || seenCollections[key] {
 			return Config{}, errors.New("invalid site gateway collection")
 		}
@@ -257,7 +257,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		seenServers := make(map[string]bool, len(cfg.FM.Servers))
 		for _, rawServer := range cfg.FM.Servers {
 			s := strings.ToLower(strings.TrimSpace(rawServer))
-			if s != "netease" && s != "tencent" {
+			if !music.KnownPlatform(s) {
 				return Config{}, errors.New("invalid site gateway fm server")
 			}
 			if !seenServers[s] {
@@ -467,7 +467,7 @@ func (w *recorder) Write(data []byte) (int, error) {
 	return w.body.Write(data)
 }
 
-func (g *Gateway) internal(ctx context.Context, target string) (*recorder, error) {
+func (g *Gateway) signedInternalRequest(ctx context.Context, method, target string) (*http.Request, error) {
 	var nonce [18]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
@@ -480,14 +480,22 @@ func (g *Gateway) internal(ctx context.Context, target string) (*recorder, error
 	assertion := base64.RawURLEncoding.EncodeToString(claims)
 	bodyHash := sha256.Sum256(nil)
 	mac := hmac.New(sha256.New, []byte(g.token))
-	_, _ = mac.Write([]byte(strings.Join([]string{assertion, "GET", target, hex.EncodeToString(bodyHash[:])}, "\n")))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+target, nil)
+	_, _ = mac.Write([]byte(strings.Join([]string{assertion, method, target, hex.EncodeToString(bodyHash[:])}, "\n")))
+	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+target, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+g.token)
 	req.Header.Set("X-OpenMusic-Assertion", assertion)
 	req.Header.Set("X-OpenMusic-Signature", base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))
+	return req, nil
+}
+
+func (g *Gateway) internal(ctx context.Context, target string) (*recorder, error) {
+	req, err := g.signedInternalRequest(ctx, http.MethodGet, target)
+	if err != nil {
+		return nil, err
+	}
 	rec := &recorder{header: make(http.Header)}
 	g.upstream.ServeHTTP(rec, req)
 	if rec.err != nil {
@@ -497,6 +505,93 @@ func (g *Gateway) internal(ctx context.Context, target string) (*recorder, error
 		rec.status = http.StatusOK
 	}
 	return rec, nil
+}
+
+func (g *Gateway) hasServer(server string) bool {
+	return len(g.collectionsByServer[server]) > 0 || (g.fmEnabled && g.fmServers[server])
+}
+
+type audioProxyWriter struct {
+	w           http.ResponseWriter
+	origin      string
+	wroteHeader bool
+}
+
+func (p *audioProxyWriter) Header() http.Header { return p.w.Header() }
+
+func (p *audioProxyWriter) Unwrap() http.ResponseWriter { return p.w }
+
+func (p *audioProxyWriter) sanitizeHeaders() {
+	h := p.w.Header()
+	if p.origin != "" {
+		h.Set("Access-Control-Allow-Origin", p.origin)
+		h.Set("Access-Control-Expose-Headers", exposeHeadersValue)
+	} else {
+		h.Del("Access-Control-Allow-Origin")
+		h.Del("Access-Control-Expose-Headers")
+	}
+	h.Set("Vary", "Origin")
+}
+
+func (p *audioProxyWriter) WriteHeader(status int) {
+	if p.wroteHeader {
+		return
+	}
+	p.wroteHeader = true
+	p.sanitizeHeaders()
+	p.w.WriteHeader(status)
+}
+
+func (p *audioProxyWriter) Write(data []byte) (int, error) {
+	if !p.wroteHeader {
+		p.WriteHeader(http.StatusOK)
+	}
+	return p.w.Write(data)
+}
+
+func validQishuiAudioQuery(raw string) bool {
+	if raw == "" || len(raw) > 1024 {
+		return false
+	}
+	q, err := url.ParseQuery(raw)
+	if err != nil {
+		return false
+	}
+	token := strings.TrimSpace(q.Get("t"))
+	if len(token) != 32 {
+		return false
+	}
+	if _, err := hex.DecodeString(token); err != nil {
+		return false
+	}
+	for k := range q {
+		switch k {
+		case "t", "k", "mime_type":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (g *Gateway) proxyQishuiAudio(w http.ResponseWriter, r *http.Request) {
+	if !validQishuiAudioQuery(r.URL.RawQuery) {
+		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid audio request")
+		return
+	}
+	target := "/audio/qishui?" + r.URL.RawQuery
+	req, err := g.signedInternalRequest(r.Context(), r.Method, target)
+	if err != nil {
+		writeUpstreamError(w, r, err)
+		return
+	}
+	if rng := r.Header.Get("Range"); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+	if inm := r.Header.Get("If-None-Match"); inm != "" {
+		req.Header.Set("If-None-Match", inm)
+	}
+	g.upstream.ServeHTTP(&audioProxyWriter{w: w, origin: r.Header.Get("Origin")}, req)
 }
 
 func (g *Gateway) apiURL(server, kind, id string) string {
@@ -858,6 +953,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if r.URL.Path == "/audio/qishui" && g.hasServer("qishui") {
+		g.proxyQishuiAudio(w, r)
+		return
+	}
 	if r.URL.Path != "/api" || len(r.URL.RawQuery) > 1024 {
 		writeGatewayError(w, r, http.StatusNotFound, "NOT_FOUND", "Not found")
 		return
@@ -884,7 +983,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeCollectionResponse(w, r, data)
 		return
 	}
-	if kind == "album" || kind == "playlist" {
+	if kind == "album" || kind == "playlist" || kind == "song" {
 		collection, exists := g.collectionByKey[server+":"+kind+":"+id]
 		if !exists {
 			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Collection not allowed")
