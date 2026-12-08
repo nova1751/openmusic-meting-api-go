@@ -28,8 +28,9 @@ func firstObject(items ...object) object {
 }
 
 func httpURL(s string) string {
-	u, err := url.Parse(s)
+	u, err := url.Parse(strings.TrimSpace(s))
 	if err == nil && u.Hostname() != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		u.Scheme = "https"
 		return u.String()
 	}
 	return ""
@@ -271,10 +272,58 @@ func (c *Client) playlist(ctx context.Context, req music.Request) (music.Result,
 	if !fingerprint(req.Cookie) {
 		return music.Result{Items: []music.Item{}}, nil
 	}
-	res, err := c.request(ctx, upstreamRequest{endpoint: pcHost + "/luna/pc/playlist/detail", cookie: req.Cookie,
-		agent: "LunaPC/3.6.0(424921879)", query: c.params(false, url.Values{"version_name": {"3.6.0"}, "version_code": {"30060000"},
-			"playlist_id": {req.ID}, "cursor": {""}, "count": {"100"}})})
-	return music.Result{Items: tracks(collectMedia(res))}, err
+	const maxItems = 10000
+	items := make([]music.Item, 0)
+	seenIDs := make(map[string]bool)
+	seenCursors := make(map[string]bool)
+	cursor := ""
+	for page := 0; page < 100 && len(items) < maxItems; page++ {
+		res, err := c.request(ctx, upstreamRequest{endpoint: pcHost + "/luna/pc/playlist/detail", cookie: req.Cookie,
+			agent: "LunaPC/3.6.0(424921879)", query: c.params(false, url.Values{"version_name": {"3.6.0"}, "version_code": {"30060000"},
+				"playlist_id": {req.ID}, "cursor": {cursor}, "count": {"100"}})})
+		if err != nil {
+			if len(items) > 0 {
+				return music.Result{Items: items}, nil
+			}
+			return music.Result{}, err
+		}
+		batch := tracks(collectMedia(res))
+		added := 0
+		for _, item := range batch {
+			if !seenIDs[item.ID] {
+				seenIDs[item.ID] = true
+				items = append(items, item)
+				added++
+				if len(items) >= maxItems {
+					break
+				}
+			}
+		}
+		next, hasMore := playlistCursor(res)
+		if added == 0 || !hasMore || next == "" || next == cursor || seenCursors[next] {
+			break
+		}
+		seenCursors[next] = true
+		cursor = next
+	}
+	return music.Result{Items: items}, nil
+}
+
+func playlistCursor(res object) (string, bool) {
+	for _, scope := range []object{res, res.Object("data"), res.Object("playlist"), res.Object("data").Object("playlist")} {
+		if scope == nil {
+			continue
+		}
+		next := scope.Text("next_cursor", "nextCursor", "cursor")
+		if next == "" {
+			continue
+		}
+		if raw := scope.Get("has_more", "hasMore"); raw != nil {
+			return next, providerhttp.Positive(raw)
+		}
+		return next, true
+	}
+	return "", false
 }
 
 func (c *Client) detail(ctx context.Context, id, cookie string) (object, error) {

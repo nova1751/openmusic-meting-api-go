@@ -120,3 +120,38 @@ func TestVersionedLoaderSkipsReloadWhenVersionUnchanged(t *testing.T) {
 		t.Fatalf("got %+v %v loads=%d", got, err, loads.Load())
 	}
 }
+
+func TestCatalogRotatesAccountsAndPlaybackFallsBackToVIPOrFree(t *testing.T) {
+	pool := NewAccountPool([]Account{
+		{Cookie: "a1", Membership: Free},
+		{Cookie: "a2", Membership: Free},
+	})
+	var seen []string
+	p := providerFunc(func(req Request) (Result, error) {
+		seen = append(seen, req.Cookie)
+		return Result{Items: []Item{{Title: "ok"}}, Link: Link{URL: "https://example.com/" + req.Cookie}}, nil
+	})
+	for range 3 {
+		if _, err := pool.Lookup(t.Context(), Request{Platform: "netease", Type: "playlist", ID: "1"}, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(seen, []string{"a1", "a2", "a1"}) {
+		t.Fatalf("expected rotated catalog accounts, got %v", seen)
+	}
+
+	// Free-only pool falls back to Free accounts for playback instead of 503.
+	seen = seen[:0]
+	got, err := pool.Lookup(t.Context(), Request{Platform: "netease", Type: "url", Quality: "standard"}, p)
+	if err != nil || got.Link.URL == "" || len(seen) != 1 {
+		t.Fatalf("free fallback failed: %+v seen=%v err=%v", got, seen, err)
+	}
+
+	// VIP-only pool falls back to VIP when SVIP quality is requested.
+	vipPool := NewAccountPool([]Account{{Cookie: "vip1", Membership: VIP}, {Cookie: "free1", Membership: Free}})
+	seen = seen[:0]
+	got, err = vipPool.Lookup(t.Context(), Request{Platform: "netease", Type: "url", Quality: "jymaster"}, p)
+	if err != nil || !reflect.DeepEqual(seen, []string{"vip1"}) || got.Link.URL != "https://example.com/vip1" {
+		t.Fatalf("vip fallback failed: %+v seen=%v err=%v", got, seen, err)
+	}
+}

@@ -141,3 +141,31 @@ func TestLyricsFallbackAndInvalidID(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCoverHTTPSUpgradeAlbumFallbackAndHostRewrite(t *testing.T) {
+	if got := validMediaURL("http://m7c.music.126.net/a.mp3?sig=1"); got != "https://m7.music.126.net/a.mp3?sig=1" {
+		t.Fatalf("m7c rewrite: %q", got)
+	}
+	if got := validMediaURL("http://m8c.music.126.net/b.flac"); got != "https://m8.music.126.net/b.flac" {
+		t.Fatalf("m8c rewrite: %q", got)
+	}
+	client := New(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/weapi/v3/song/detail":
+			return reply(r, 200, `{"songs":[{"id":10,"name":"A","al":{"name":"AL","picUrl":"http://p1.music.126.net/cover.jpg"}}]}`), nil
+		case "/weapi/v1/radio/get":
+			return reply(r, 200, `{"code":200,"data":[{"id":20,"name":"FM","album":{"name":"OldAL","picUrl":"http://p2.music.126.net/fm.jpg"}}]}`), nil
+		default:
+			return nil, fmt.Errorf("unexpected path %q", r.URL.Path)
+		}
+	})}, 0)
+
+	songRes, err := client.Lookup(t.Context(), music.Request{Type: "song", ID: "10"})
+	if err != nil || len(songRes.Items) != 1 || string(songRes.Items[0].Pic) != `"https://p1.music.126.net/cover.jpg"` {
+		t.Fatalf("song pic: %+v err=%v", songRes.Items, err)
+	}
+	fmRes, err := client.Lookup(t.Context(), music.Request{Type: "fm", Cookie: "MUSIC_U=fixture"})
+	if err != nil || len(fmRes.Items) != 1 || string(fmRes.Items[0].Pic) != `"https://p2.music.126.net/fm.jpg"` {
+		t.Fatalf("fm pic fallback: %+v err=%v", fmRes.Items, err)
+	}
+}

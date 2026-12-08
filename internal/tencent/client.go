@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -123,7 +124,7 @@ func items(tracks []track) (music.Result, error) {
 	for _, track := range tracks {
 		item, err := track.item()
 		if err != nil {
-			return music.Result{}, err
+			continue
 		}
 		result.Items = append(result.Items, item)
 	}
@@ -257,8 +258,12 @@ func (c *Client) songDetails(ctx context.Context, id string) (track, error) {
 	if !midPattern.MatchString(id) {
 		return track{}, music.ErrInvalidID
 	}
+	param := map[string]any{"song_mid": id}
+	if numeric, err := strconv.ParseUint(id, 10, 64); err == nil {
+		param = map[string]any{"song_id": numeric}
+	}
 	payload := map[string]any{"songinfo": map[string]any{"method": "get_song_detail_yqq",
-		"module": "music.pf_song_detail_svr", "param": map[string]any{"song_mid": id}}}
+		"module": "music.pf_song_detail_svr", "param": param}}
 	var reply struct {
 		SongInfo struct {
 			Code int `json:"code"`
@@ -300,7 +305,8 @@ func (c *Client) lyrics(ctx context.Context, req music.Request) (music.Result, e
 		if err != nil || transErr != nil || len(lyric) > providerhttp.LyricsLimit || len(translation) > providerhttp.LyricsLimit {
 			requestErr = errors.New("invalid tencent lyric encoding")
 		} else {
-			lyrics.Lyric, lyrics.Translation = string(lyric), string(translation)
+			lyrics.Lyric = html.UnescapeString(string(lyric))
+			lyrics.Translation = html.UnescapeString(string(translation))
 		}
 	}
 	if req.Format != "json" {

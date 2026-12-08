@@ -70,12 +70,31 @@ func mapSong(song providerhttp.Object) music.Item {
 	if duration > 10000 {
 		duration /= 1000
 	}
+	urlID := hash
+	if audioID := positiveAudioID(song, info, "album_audio_id", "AlbumAudioId", "albumAudioId", "mixsongid", "MixSongID", "audio_id"); audioID != "" {
+		urlID = hash + "," + audioID
+	}
 	return music.Item{ID: hash, Source: "kugou", Title: providerhttp.First(song.Text("songname", "songName", "SongName"), file, strings.TrimSpace(title)),
 		Author: providerhttp.First(song.Text("singername", "singerName", "SingerName", "author_name", "author"),
 			strings.Join(authors, " / "), strings.TrimSpace(author)),
 		Album: &album, Pic: providerhttp.RawString(image(providerhttp.First(song.Text("img", "image", "Image", "album_img", "albumImage", "cover"),
 			trans.Text("union_cover"), info.Text("image")))), Duration: int64(math.Round(duration)),
-		URL: providerhttp.RawString(hash), Lyric: providerhttp.RawString(hash)}
+		URL: providerhttp.RawString(urlID), Lyric: providerhttp.RawString(hash)}
+}
+
+func positiveAudioID(primary, secondary providerhttp.Object, fields ...string) string {
+	for _, obj := range []providerhttp.Object{primary, secondary} {
+		if obj == nil {
+			continue
+		}
+		for _, field := range fields {
+			raw := providerhttp.Text(obj[field])
+			if n, err := strconv.ParseUint(raw, 10, 64); err == nil && n > 0 {
+				return strconv.FormatUint(n, 10)
+			}
+		}
+	}
+	return ""
 }
 
 func songs(list []any) []music.Item {

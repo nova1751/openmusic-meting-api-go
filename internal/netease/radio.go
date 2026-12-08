@@ -23,7 +23,7 @@ func stationItems(stations []station) music.Result {
 	for _, radio := range stations {
 		result.Items = append(result.Items, music.Item{
 			ID: string(radio.ID), Title: radio.Name, Author: radio.DJ.Nickname,
-			Pic: rawString(first(radio.PicURL, radio.IntervenePicURL)), URL: rawString(string(radio.ID)),
+			Pic: rawString(validMediaURL(first(radio.PicURL, radio.IntervenePicURL))), URL: rawString(string(radio.ID)),
 			TrackCount: &radio.ProgramCount,
 		})
 	}
@@ -46,7 +46,7 @@ func (p program) item() music.Item {
 	track.Duration = 0
 	id := numericID(first(string(p.MainSong.ID), string(p.ID)))
 	track.URL, track.Lyric, track.Pic = id.raw(), id.raw(), id.raw()
-	if cover := first(p.CoverURL, p.MainSong.Album.PicURL); cover != "" {
+	if cover := validMediaURL(first(p.CoverURL, p.MainSong.AL.PicURL, p.MainSong.Album.PicURL)); cover != "" {
 		track.Pic = rawString(cover)
 	}
 	return track

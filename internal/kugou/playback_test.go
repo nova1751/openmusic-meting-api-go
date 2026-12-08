@@ -1,6 +1,7 @@
 package kugou
 
 import (
+	"encoding/base64"
 	"io"
 	"net/http"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nova1751/openmusic-meting-api-go/internal/music"
+	"github.com/nova1751/openmusic-meting-api-go/internal/providerhttp"
 )
 
 func TestMemberPlaybackAuthChainAndAnonymousFallback(t *testing.T) {
@@ -67,5 +69,37 @@ func TestMemberPlaybackAuthChainAndAnonymousFallback(t *testing.T) {
 				t.Fatalf("playback chain: %v %+v %v", paths, got.Link, err)
 			}
 		})
+	}
+}
+
+func TestMapSongCarriesAlbumAudioIDAndLyricStripsBOM(t *testing.T) {
+	item := mapSong(providerhttp.Object{
+		"hash":           "0123456789ABCDEF0123456789ABCDEF",
+		"songname":       "Test",
+		"singername":     "Singer",
+		"album_audio_id": "0",
+		"mixsongid":      "987654",
+	})
+	if item.ID != "0123456789abcdef0123456789abcdef" ||
+		string(item.URL) != `"0123456789abcdef0123456789abcdef,987654"` ||
+		string(item.Lyric) != `"0123456789abcdef0123456789abcdef"` {
+		t.Fatalf("mapped kugou song: %+v", item)
+	}
+
+	bomLRC := base64.StdEncoding.EncodeToString([]byte("\uFEFF[00:01.00]Hello"))
+	client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/search":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"candidates":[{"id":"1","accesskey":"k"}]}`))}, nil
+		case "/download":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"content":"` + bomLRC + `"}`))}, nil
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+			return nil, nil
+		}
+	})})
+	res, err := client.Lookup(t.Context(), music.Request{Platform: "kugou", Type: "lrc", ID: "0123456789abcdef0123456789abcdef"})
+	if err != nil || res.Lyrics.Lyric != "[00:01.00]Hello" {
+		t.Fatalf("bom lyric: %q err=%v", res.Lyrics.Lyric, err)
 	}
 }

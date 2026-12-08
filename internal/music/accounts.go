@@ -118,8 +118,11 @@ func (p *AccountPool) Lookup(ctx context.Context, req Request, provider Provider
 	if len(accounts) == 0 {
 		return provider.Lookup(ctx, req)
 	}
+	start := int((p.next.Add(1) - 1) % uint64(len(accounts)))
 	var lastErr error
-	for _, account := range accounts[:min(3, len(accounts))] {
+	attempts := min(3, len(accounts))
+	for i := range attempts {
+		account := accounts[(start+i)%len(accounts)]
 		req.Cookie = account.Cookie
 		result, err := provider.Lookup(ctx, req)
 		if err == nil || !errors.Is(err, ErrAccountInvalid) || ctx.Err() != nil {
@@ -131,14 +134,21 @@ func (p *AccountPool) Lookup(ctx context.Context, req Request, provider Provider
 }
 
 func (p *AccountPool) play(ctx context.Context, req Request, provider Provider, accounts []Account) (Result, error) {
+	required := RequiredMembershipForPlatform(req.Platform, req.Quality)
 	var eligible []int
 	for index, account := range accounts {
-		if account.Membership == SVIP ||
-			(account.Membership == VIP && RequiredMembershipForPlatform(req.Platform, req.Quality) != SVIP) {
+		if account.Membership == SVIP || (account.Membership == VIP && required != SVIP) {
 			eligible = append(eligible, index)
 		}
 	}
-	if len(eligible) == 0 && req.Platform == "tencent" {
+	if len(eligible) == 0 && required == SVIP {
+		for index, account := range accounts {
+			if account.Membership == VIP {
+				eligible = append(eligible, index)
+			}
+		}
+	}
+	if len(eligible) == 0 {
 		for index, account := range accounts {
 			if account.Membership == Free {
 				eligible = append(eligible, index)

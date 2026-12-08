@@ -118,16 +118,48 @@ func makeLink(base string, field json.RawMessage, req music.Request, kind string
 	return data
 }
 
-var lrcTag = regexp.MustCompile(`^\[(\d{2,3}):(\d{2})(?:[.:](\d+))?\]`)
+var (
+	lrcTag    = regexp.MustCompile(`^\[(\d{2,3}):(\d{2})(?:[.:](\d+))?\]`)
+	lrcOffset = regexp.MustCompile(`(?i)^\[offset:\s*([+-]?\d+)\s*\]$`)
+)
 
 type timedLine struct {
 	ms   int
 	text string
 }
 
+type neteaseMetaLine struct {
+	T int `json:"t"`
+	C []struct {
+		Tx string `json:"tx"`
+	} `json:"c"`
+}
+
 func parseLRC(text string) []timedLine {
+	clean := strings.TrimPrefix(strings.ReplaceAll(text, "\r", ""), "\uFEFF")
+	var offset int
 	var lines []timedLine
-	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r", ""), "\n") {
+	for line := range strings.SplitSeq(clean, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if m := lrcOffset.FindStringSubmatch(trimmed); m != nil {
+			if parsed, err := strconv.Atoi(m[1]); err == nil && parsed >= -600_000 && parsed <= 600_000 {
+				offset = parsed
+			}
+			continue
+		}
+		if len(trimmed) > 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' {
+			var meta neteaseMetaLine
+			if json.Unmarshal([]byte(trimmed), &meta) == nil && len(meta.C) > 0 {
+				var b strings.Builder
+				for _, part := range meta.C {
+					b.WriteString(part.Tx)
+				}
+				if joined := strings.TrimSpace(b.String()); joined != "" {
+					lines = append(lines, timedLine{ms: max(0, meta.T), text: joined})
+				}
+				continue
+			}
+		}
 		rest := line
 		var stamps []int
 		for {
@@ -148,6 +180,11 @@ func parseLRC(text string) []timedLine {
 			lines = append(lines, timedLine{ms: stamp, text: rest})
 		}
 	}
+	if offset != 0 {
+		for i := range lines {
+			lines[i].ms = max(0, lines[i].ms-offset)
+		}
+	}
 	sort.SliceStable(lines, func(i, j int) bool { return lines[i].ms < lines[j].ms })
 	return lines
 }
@@ -155,7 +192,7 @@ func parseLRC(text string) []timedLine {
 func mergeLRC(lyrics, translation string) string {
 	base := parseLRC(lyrics)
 	if len(base) == 0 {
-		return strings.ReplaceAll(lyrics, "\r", "")
+		return strings.TrimPrefix(strings.ReplaceAll(lyrics, "\r", ""), "\uFEFF")
 	}
 	translations := parseLRC(translation)
 	output := make([]string, 0, len(base))
@@ -165,8 +202,8 @@ func mergeLRC(lyrics, translation string) string {
 			j++
 		}
 		if j < len(translations) && translations[j].ms == line.ms {
-			if translations[j].text != "" {
-				line.text += " (" + translations[j].text + ")"
+			if tr := strings.TrimSpace(translations[j].text); tr != "" && tr != "//" {
+				line.text += " (" + tr + ")"
 			}
 			j++
 		}

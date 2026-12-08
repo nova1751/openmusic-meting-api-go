@@ -83,8 +83,8 @@ func (s song) item() music.Item {
 	}
 	title := first(s.AL.Name, s.Album.Name)
 	pic := s.ID.raw()
-	if s.AL.PicURL != "" {
-		pic = rawString(s.AL.PicURL)
+	if cover := validMediaURL(first(s.AL.PicURL, s.Album.PicURL)); cover != "" {
+		pic = rawString(cover)
 	}
 	return music.Item{
 		Title: s.Name, Album: &title, Author: strings.Join(names, " / "), Pic: pic,
@@ -124,7 +124,7 @@ func (c *Client) Lookup(ctx context.Context, req music.Request) (music.Result, e
 			if len(songs) == 0 {
 				return music.Result{}, music.ErrNoURL
 			}
-			image := validMediaURL(songs[0].AL.PicURL)
+			image := validMediaURL(first(songs[0].AL.PicURL, songs[0].Album.PicURL))
 			if image == "" {
 				return music.Result{}, music.ErrNoURL
 			}
@@ -267,7 +267,7 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 		result := music.Result{Items: make([]music.Item, 0, len(reply.Result.Playlists))}
 		for _, hit := range reply.Result.Playlists {
 			item := music.Item{Title: hit.Name, Author: hit.Creator.Nickname, ID: string(hit.ID),
-				URL: rawString(string(hit.ID)), Pic: rawString(hit.CoverImgURL), TrackCount: &hit.TrackCount}
+				URL: rawString(string(hit.ID)), Pic: rawString(validMediaURL(hit.CoverImgURL)), TrackCount: &hit.TrackCount}
 			result.Items = append(result.Items, item)
 		}
 		return result, nil
@@ -279,10 +279,23 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 }
 
 func validMediaURL(raw string) string {
-	u, err := url.Parse(raw)
+	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""
 	}
 	u.Scheme = "https"
+	switch strings.ToLower(u.Hostname()) {
+	case "m7c.music.126.net":
+		u.Host = replaceHost(u.Host, "m7.music.126.net")
+	case "m8c.music.126.net":
+		u.Host = replaceHost(u.Host, "m8.music.126.net")
+	}
 	return u.String()
+}
+
+func replaceHost(hostport, replacement string) string {
+	if _, port, ok := strings.Cut(hostport, ":"); ok && port != "" {
+		return replacement + ":" + port
+	}
+	return replacement
 }

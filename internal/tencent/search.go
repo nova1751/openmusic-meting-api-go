@@ -3,7 +3,6 @@ package tencent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -27,7 +26,7 @@ func playlists(hits []playlistHit) (music.Result, error) {
 	for _, hit := range hits {
 		id := string(hit.ID)
 		if parsed, err := strconv.ParseUint(id, 10, 63); err != nil || parsed == 0 {
-			return music.Result{}, errors.New("invalid tencent playlist identifier")
+			continue
 		}
 		image := strings.Replace(hit.Image, "http://", "https://", 1)
 		imageURL, err := url.Parse(image)
@@ -51,8 +50,8 @@ func (c *Client) search(ctx context.Context, req music.Request) (music.Result, e
 	if req.Type == "search_playlist" {
 		searchType = 3
 	}
-	uin := cookieField(req.Cookie, "uin")
-	key := cookieField(req.Cookie, "qqmusic_key")
+	uin := first(cookieField(req.Cookie, "uin"), cookieField(req.Cookie, "wxuin"))
+	key := first(cookieField(req.Cookie, "qqmusic_key"), cookieField(req.Cookie, "qm_keyst"))
 	payload := map[string]any{
 		"req": map[string]any{"method": "DoSearchForQQMusicDesktop", "module": "music.search.SearchCgiService",
 			"param": map[string]any{"query": req.ID, "page_num": 1, "num_per_page": 30, "search_type": searchType}},

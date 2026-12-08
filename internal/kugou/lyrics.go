@@ -44,13 +44,13 @@ func (c *Client) lyric(ctx context.Context, req music.Request, hash string) (mus
 		return base64.RawStdEncoding.DecodeString(content)
 	}
 	lines, plainErr := download("lrc")
-	result.Lyrics.Lyric = string(lines)
+	result.Lyrics.Lyric = strings.TrimPrefix(string(lines), "\uFEFF")
 	if req.Format != "json" {
 		return result, plainErr
 	}
 	if data, err := download("krc"); err == nil {
 		if words, err := decodeKRC(data); err == nil && words != "" {
-			result.Lyrics.WordLyric, result.Lyrics.WordFormat, result.Lyrics.Source = words, "krc", "platform"
+			result.Lyrics.WordLyric, result.Lyrics.WordFormat, result.Lyrics.Source = strings.TrimPrefix(words, "\uFEFF"), "krc", "platform"
 		}
 	}
 	if plainErr != nil && result.Lyrics.Lyric == "" && result.Lyrics.WordLyric == "" {

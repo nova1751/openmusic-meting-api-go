@@ -23,3 +23,29 @@ func TestSearchToleratesMissingCover(t *testing.T) {
 		t.Fatalf("search: %+v %v", result, err)
 	}
 }
+
+func TestPlaylistPaginatesCursorAndUpgradesHTTPURLs(t *testing.T) {
+	pages := 0
+	client := New(&http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		pages++
+		cursor := r.URL.Query().Get("cursor")
+		var body string
+		switch cursor {
+		case "":
+			body = `{"has_more":true,"next_cursor":"c2","tracks":[{"id":"101","name":"One","cover_url":"http://img.example/1.jpg"}]}`
+		case "c2":
+			body = `{"has_more":false,"next_cursor":"c3","tracks":[{"id":"101","name":"OneDup"},{"id":"102","name":"Two","cover_url":"https://img.example/2.jpg"}]}`
+		default:
+			t.Fatalf("unexpected cursor %q", cursor)
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, nil)
+
+	res, err := client.Lookup(t.Context(), music.Request{Type: "playlist", ID: "123456", Cookie: "sessionid=fixture"})
+	if err != nil || pages != 2 || len(res.Items) != 2 {
+		t.Fatalf("pages=%d items=%+v err=%v", pages, res.Items, err)
+	}
+	if string(res.Items[0].Pic) != `"https://img.example/1.jpg"` || res.Items[1].ID != "102" {
+		t.Fatalf("unexpected items: %+v", res.Items)
+	}
+}

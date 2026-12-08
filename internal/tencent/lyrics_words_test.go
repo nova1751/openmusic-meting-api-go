@@ -1,6 +1,7 @@
 package tencent
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -66,5 +67,60 @@ func TestChallengeRestrictsOrigin(t *testing.T) {
 	}
 	if _, ok := c.Challenge("qqmusic_key=other"); ok {
 		t.Fatal("challenge was shared across accounts")
+	}
+}
+
+func TestLyricsUnescapesHTMLEntitiesAndResilientCatalog(t *testing.T) {
+	lrc64 := base64.StdEncoding.EncodeToString([]byte("[00:01.00]I&apos;m &quot;OK&quot; &amp; fine"))
+	trans64 := base64.StdEncoding.EncodeToString([]byte("[00:01.00]//"))
+	c := New(&http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Path == "/lyric/fcgi-bin/fcg_query_lyric_new.fcg":
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"lyric":"` + lrc64 + `","trans":"` + trans64 + `"}`))}, nil
+		case r.URL.Path == "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg":
+			// First track has empty songmid (unavailable/greyed out), second is valid.
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"cdlist":[{"songlist":[{"songmid":"","songname":"Broken"},{"songmid":"GoodMID1","songname":"Valid","albummid":"Alb1"}]}]}`))}, nil
+		case r.Method == http.MethodPost && r.URL.Path == "/cgi-bin/musicu.fcg":
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if reqObj, ok := body["req"].(map[string]any); ok {
+				comm := body["comm"].(map[string]any)
+				if comm["uin"] != "wx123" || comm["authst"] != "qm-key" {
+					t.Fatalf("missing wechat credentials in search comm: %+v", comm)
+				}
+				_ = reqObj
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"req":{"data":{"body":{"songlist":{"list":[{"dissid":0,"dissname":"Bad"},{"dissid":9001,"dissname":"GoodList","imgurl":"http://p.qq.com/a.jpg","song_count":5,"creator":{"name":"DJ"}}]}}}}}`))}, nil
+			}
+			songInfo := body["songinfo"].(map[string]any)["param"].(map[string]any)
+			if songInfo["song_id"] != float64(54321) {
+				t.Fatalf("expected numeric song_id=54321, got %+v", songInfo)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"songinfo":{"code":0,"data":{"track_info":{"mid":"Mid54321","name":"NumSong","album":{"mid":"Alb54321"}}}}}`))}, nil
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+			return nil, nil
+		}
+	})})
+
+	lrc, err := c.Lookup(t.Context(), music.Request{Type: "lrc", ID: "GoodMID1"})
+	if err != nil || lrc.Lyrics.Lyric != `[00:01.00]I'm "OK" & fine` {
+		t.Fatalf("unescaped lyric mismatch: %+v err=%v", lrc.Lyrics, err)
+	}
+
+	pl, err := c.Lookup(t.Context(), music.Request{Type: "playlist", ID: "12345"})
+	if err != nil || len(pl.Items) != 1 || pl.Items[0].ID != "GoodMID1" {
+		t.Fatalf("playlist resilience mismatch: %+v err=%v", pl.Items, err)
+	}
+
+	searchPl, err := c.Lookup(t.Context(), music.Request{Type: "search_playlist", ID: "test", Cookie: "wxuin=wx123; qm_keyst=qm-key"})
+	if err != nil || len(searchPl.Items) != 1 || searchPl.Items[0].ID != "9001" {
+		t.Fatalf("search_playlist resilience mismatch: %+v err=%v", searchPl.Items, err)
+	}
+
+	numSong, err := c.Lookup(t.Context(), music.Request{Type: "song", ID: "54321"})
+	if err != nil || len(numSong.Items) != 1 || numSong.Items[0].ID != "Mid54321" {
+		t.Fatalf("numeric song lookup mismatch: %+v err=%v", numSong.Items, err)
 	}
 }

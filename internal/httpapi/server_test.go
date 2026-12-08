@@ -130,9 +130,27 @@ func TestMergeLRC(t *testing.T) {
 	if norm := mergeLRC("[00:10]solo\r", ""); norm != "[00:10.000]solo" {
 		t.Fatalf("normalized solo = %q", norm)
 	}
-	// Untimed lyrics are preserved intact.
-	if plain := mergeLRC("纯音乐，请欣赏", ""); plain != "纯音乐，请欣赏" {
+	// Untimed lyrics are preserved intact (with BOM and \r cleaned).
+	if plain := mergeLRC("\uFEFF纯音乐，请欣赏\r\n", ""); plain != "纯音乐，请欣赏\n" {
 		t.Fatalf("untimed lyrics = %q", plain)
+	}
+
+	// NetEase JSON credit lines, UTF-8 BOM, [offset:], and QQ "//" placeholder translations.
+	richRaw := strings.Join([]string{
+		"\uFEFF[offset:+500]",
+		`{"t":0,"c":[{"tx":"作词: "},{"tx":"测试作者"}]}`,
+		`{"t":0,"c":[]}`,
+		"[00:01.500]Intro",
+		"[00:05.500]I'm fine",
+	}, "\n")
+	richTrans := "[00:01.000]//\n[00:05.000]我很好"
+	richWant := strings.Join([]string{
+		"[00:00.000]作词: 测试作者",
+		"[00:01.000]Intro",
+		"[00:05.000]I'm fine (我很好)",
+	}, "\n")
+	if gotRich := mergeLRC(richRaw, richTrans); gotRich != richWant {
+		t.Fatalf("rich merge mismatch:\ngot:\n%s\nwant:\n%s", gotRich, richWant)
 	}
 }
 
