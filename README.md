@@ -18,16 +18,15 @@ A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting
 
 ## Features
 
-| Feature | Notes |
-| --- | --- |
-| NetEase tracks, playlists, albums, search, artists, radio, cover art, and plain or structured lyrics | |
-| Four-provider catalog, playback and FM | Playback depends on provider credentials and, for Qishui, a signer |
-| Private room music and FM | |
-| Qishui audio source mode, decryption and range requests | |
-| Admin: provider accounts, QR login, API tokens, users and roles, 2FA, contributions, monitoring, webhooks and backups | Pure-Go QR login for NetEase, QQ and Kugou; Qishui login and QQ verification are guided for local Chrome |
-| OpenMusic token and request signing | |
-| One-time import of an OpenMusic-Meting-API (Node.js) data directory | See [Migrating from Node.js](#migrating-from-nodejs) |
-| Liveness and readiness endpoints | `/livez` and `/readyz` |
+- **NetEase Cloud Music**: tracks, playlists, albums, search, artists, radio, cover art, and plain or structured lyrics.
+- **Four providers** (NetEase, QQ Music, Kugou, Qishui): catalog, playback and FM. Playback depends on provider credentials and, for Qishui, a signer.
+- **Private room mode**: `/admin/openmusic` and `/admin/fm` serve music and FM with the room's own provider credentials, bypassing the cache.
+- **Qishui audio**: source mode, decryption and range requests.
+- **Admin UI**: provider accounts, QR login, API tokens, users and roles, 2FA, contributions, monitoring, webhooks and backups. QR login runs in pure Go for NetEase, QQ and Kugou; Qishui login and QQ verification are guided in your local Chrome.
+- **Website gateway**: collection and origin allowlists, per-IP rate limiting and short-lived playback URL caching, hot-reloaded from the admin. See the [Deployment Guide](./docs/DEPLOYMENT.md).
+- **OpenMusic auth**: token and request signing.
+- **Node.js migration**: one-time import of an OpenMusic-Meting-API data directory. See [Migrating from Node.js](#migrating-from-nodejs).
+- **Health checks**: `/livez` (liveness) and `/readyz` (readiness).
 
 ## Quick start
 
