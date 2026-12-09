@@ -1,8 +1,20 @@
+<div align="center">
+
 # OpenMusic Meting API Go
 
-[OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) 的 Go 移植版，原生接入网易云、QQ 音乐、酷狗和汽水音乐。服务是一个静态二进制文件：状态保存在内嵌的 SQLite 数据库中，管理后台也编译进二进制。
+**自托管、兼容 Meting 的音乐 API，支持网易云、QQ 音乐、酷狗和汽水音乐 —— 单个静态二进制，内置管理后台。**
+
+[![CI](https://img.shields.io/github/actions/workflow/status/nova1751/openmusic-meting-api-go/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/nova1751/openmusic-meting-api-go/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nova1751/openmusic-meting-api-go?sort=semver&logo=github)](https://github.com/nova1751/openmusic-meting-api-go/releases/latest)
+[![Container](https://img.shields.io/badge/ghcr.io-image-2496ED?logo=docker&logoColor=white)](https://github.com/nova1751/openmusic-meting-api-go/pkgs/container/openmusic-meting-api-go)
+[![Go version](https://img.shields.io/github/go-mod/go-version/nova1751/openmusic-meting-api-go?logo=go&logoColor=white)](./go.mod)
+[![License: MIT](https://img.shields.io/github/license/nova1751/openmusic-meting-api-go?color=blue)](./LICENSE)
 
 [English](./README.md) · [部署与客户端指南](./docs/DEPLOYMENT.zh-CN.md) · [发行版本](https://github.com/nova1751/openmusic-meting-api-go/releases) · [迁移指南](./docs/MIGRATE_NODE_TO_GO.md)
+
+</div>
+
+[OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) 的 Go 移植版，原生接入网易云、QQ 音乐、酷狗和汽水音乐。服务是一个静态二进制文件：状态保存在内嵌的 SQLite 数据库中，管理后台也编译进二进制。
 
 ## 功能
 

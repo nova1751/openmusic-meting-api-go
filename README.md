@@ -1,8 +1,20 @@
+<div align="center">
+
 # OpenMusic Meting API Go
 
-A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) with native adapters for NetEase, QQ Music, Qishui Music, and Kugou Music. It is a single static binary: state lives in an embedded SQLite database, and the admin UI is built into the binary.
+**Self-hosted Meting-compatible music API for NetEase, QQ Music, Kugou and Qishui — one static binary with a built-in admin.**
+
+[![CI](https://img.shields.io/github/actions/workflow/status/nova1751/openmusic-meting-api-go/ci.yml?branch=main&label=CI&logo=githubactions&logoColor=white)](https://github.com/nova1751/openmusic-meting-api-go/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/nova1751/openmusic-meting-api-go?sort=semver&logo=github)](https://github.com/nova1751/openmusic-meting-api-go/releases/latest)
+[![Container](https://img.shields.io/badge/ghcr.io-image-2496ED?logo=docker&logoColor=white)](https://github.com/nova1751/openmusic-meting-api-go/pkgs/container/openmusic-meting-api-go)
+[![Go version](https://img.shields.io/github/go-mod/go-version/nova1751/openmusic-meting-api-go?logo=go&logoColor=white)](./go.mod)
+[![License: MIT](https://img.shields.io/github/license/nova1751/openmusic-meting-api-go?color=blue)](./LICENSE)
 
 [简体中文](./README.zh-CN.md) · [Deployment Guide](./docs/DEPLOYMENT.md) · [Releases](https://github.com/nova1751/openmusic-meting-api-go/releases) · [Migration guide (Chinese)](./docs/MIGRATE_NODE_TO_GO.md)
+
+</div>
+
+A Go port of [OpenMusic-Meting-API](https://github.com/qq01-hub/OpenMusic-Meting-API) with native adapters for NetEase, QQ Music, Qishui Music, and Kugou Music. It is a single static binary: state lives in an embedded SQLite database, and the admin UI is built into the binary.
 
 ## Features
 
