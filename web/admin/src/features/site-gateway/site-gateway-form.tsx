@@ -30,6 +30,7 @@ import {
   isQualityValidForServer,
   MAX_COLLECTIONS,
   MAX_FM_REFRESH,
+  MAX_QUALITY_OPTIONS,
   MIN_FM_REFRESH,
   parseCollectionLink,
   siteGatewaySchema,
@@ -173,7 +174,7 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
                 control={form.control}
                 name="defaultQuality"
                 label="全局默认音质"
-                description="未单独指定音质的歌单统一使用此档位；博客快速起播推荐使用「标准（128k）」"
+                description="未传 quality 参数且未单独指定音质的歌单统一使用此档位；悬浮球 / 主页推荐使用「极高（320k）」"
               >
                 {field => (
                   <Select value={toSelectValue(field.value)} onValueChange={v => field.onChange(fromSelectValue(v))}>
@@ -193,14 +194,36 @@ export function SiteGatewayForm({ state }: { state: SiteGatewayState }) {
 
               <FormField
                 control={form.control}
-                name="allowJSONLyrics"
-                label="允许 JSON 逐字歌词"
-                description="开启后允许匿名请求 type=lrc&format=json；普通 APlayer 仅需 LRC 文本时建议保持关闭"
-                orientation="horizontal"
+                name="maxQuality"
+                label="允许客户端自选音质上限"
+                description="启用后，前端可在 type=url 请求携带 &quality=... 在此上限内切换（如音乐页切无损），超过上限会被 403 拒绝"
               >
-                {field => <Switch id={field.id} checked={field.value} onCheckedChange={field.onChange} />}
+                {field => (
+                  <Select value={toSelectValue(field.value)} onValueChange={v => field.onChange(fromSelectValue(v))}>
+                    <SelectTrigger id={field.id} className="w-full">
+                      <SelectValue placeholder="选择客户端自选音质上限" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {MAX_QUALITY_OPTIONS.map(opt => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
               </FormField>
             </div>
+
+            <FormField
+              control={form.control}
+              name="allowJSONLyrics"
+              label="允许 JSON 逐字歌词"
+              description="开启后允许匿名请求 type=lrc&format=json；普通 APlayer 仅需 LRC 文本时建议保持关闭"
+              orientation="horizontal"
+            >
+              {field => <Switch id={field.id} checked={field.value} onCheckedChange={field.onChange} />}
+            </FormField>
 
             <FieldSeparator />
 

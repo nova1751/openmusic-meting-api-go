@@ -656,3 +656,112 @@ func TestDirectModeRateLimitCORSJSONLyricsAndErrors(t *testing.T) {
 		t.Fatalf("expected 400 on format for pic, got %d %s", wBadFormat.Code, wBadFormat.Body.String())
 	}
 }
+
+func TestClientQualitySelectionAndCap(t *testing.T) {
+	var mu sync.Mutex
+	var seen []string
+	upstream := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch q.Get("type") {
+		case "playlist":
+			w.Header().Set("Content-Type", "application/json")
+			server := q.Get("server")
+			id := "101"
+			if server == "tencent" {
+				id = "qq1"
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"url": "https://music.example/api?server=" + server + "&type=url&id=" + id,
+				"pic": "https://music.example/api?server=" + server + "&type=pic&id=" + id,
+				"lrc": "https://music.example/api?server=" + server + "&type=lrc&id=" + id,
+			}})
+		case "url":
+			mu.Lock()
+			seen = append(seen, q.Get("server")+":"+q.Get("id")+":"+q.Get("quality"))
+			mu.Unlock()
+			http.Redirect(w, r, "https://cdn.example/"+q.Get("server")+"/"+q.Get("id")+"/"+q.Get("quality"), http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	// Disabled when MaxQuality is empty: ?quality= is rejected with 400.
+	lockedGW, err := New(upstream, testGWToken, "", Config{
+		PublicBase:     "https://music.example",
+		Origins:        []string{"https://blog.example"},
+		DefaultQuality: "exhigh",
+		Collections:    []Collection{{Server: "netease", Type: "playlist", ID: "42"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wLocked := httptest.NewRecorder()
+	rLocked := httptest.NewRequest(http.MethodGet, "/api?server=netease&type=url&id=101&quality=lossless", nil)
+	rLocked.Header.Set("Origin", "https://blog.example")
+	lockedGW.ServeHTTP(wLocked, rLocked)
+	if wLocked.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when maxQuality unset, got %d %s", wLocked.Code, wLocked.Body.String())
+	}
+
+	// Enabled with DefaultQuality=exhigh and MaxQuality=hires across netease + tencent.
+	gw, err := New(upstream, testGWToken, "", Config{
+		PublicBase:     "https://music.example",
+		Origins:        []string{"https://blog.example"},
+		DefaultQuality: "exhigh",
+		MaxQuality:     "hires",
+		Collections: []Collection{
+			{Server: "netease", Type: "playlist", ID: "42"},
+			{Server: "tencent", Type: "playlist", ID: "99"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := func(target string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Header.Set("Origin", "https://blog.example")
+		w := httptest.NewRecorder()
+		gw.ServeHTTP(w, r)
+		return w
+	}
+
+	// Default (no quality param) -> exhigh.
+	if w := req("/api?server=netease&type=url&id=101"); w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/netease/101/exhigh" {
+		t.Fatalf("default quality: code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	// Lossless and Hi-Res within cap -> separate cached redirects.
+	if w := req("/api?server=netease&type=url&id=101&quality=lossless"); w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/netease/101/lossless" {
+		t.Fatalf("lossless: code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	if w := req("/api?server=netease&type=url&id=101&quality=flac"); w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/netease/101/lossless" {
+		t.Fatalf("flac alias should hit lossless cache: code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	if w := req("/api?server=netease&type=url&id=101&quality=hires"); w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/netease/101/hires" {
+		t.Fatalf("hires: code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	// Above cap (jymaster / dolby) -> 403 SITE_GATEWAY_FORBIDDEN.
+	if w := req("/api?server=netease&type=url&id=101&quality=jymaster"); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"SITE_GATEWAY_FORBIDDEN"`) {
+		t.Fatalf("jymaster should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	// Tencent allows lossless under hires cap, rejects unsupported hires with 400, rejects master with 403.
+	if w := req("/api?server=tencent&type=url&id=qq1&quality=lossless"); w.Code != http.StatusFound || w.Header().Get("Location") != "https://cdn.example/tencent/qq1/lossless" {
+		t.Fatalf("tencent lossless: code=%d loc=%q", w.Code, w.Header().Get("Location"))
+	}
+	if w := req("/api?server=tencent&type=url&id=qq1&quality=hires"); w.Code != http.StatusBadRequest {
+		t.Fatalf("tencent hires should be 400, got %d %s", w.Code, w.Body.String())
+	}
+	if w := req("/api?server=tencent&type=url&id=qq1&quality=master"); w.Code != http.StatusForbidden {
+		t.Fatalf("tencent master should be 403, got %d %s", w.Code, w.Body.String())
+	}
+	// quality on non-url types -> 400.
+	if w := req("/api?server=netease&type=playlist&id=42&quality=lossless"); w.Code != http.StatusBadRequest {
+		t.Fatalf("playlist quality should be 400, got %d %s", w.Code, w.Body.String())
+	}
+	// Verify alias "flac" coalesced with cached "lossless" (only 4 upstream URL calls total: exhigh, lossless, hires, tencent lossless).
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 4 {
+		t.Fatalf("expected 4 distinct upstream URL fetches, got %d: %v", len(seen), seen)
+	}
+}

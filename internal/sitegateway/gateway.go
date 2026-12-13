@@ -67,6 +67,7 @@ type Config struct {
 	Origins         []string         `json:"origins"`
 	Collections     []Collection     `json:"collections"`
 	DefaultQuality  string           `json:"defaultQuality,omitempty"`
+	MaxQuality      string           `json:"maxQuality,omitempty"`
 	AllowJSONLyrics bool             `json:"allowJSONLyrics,omitempty"`
 	ClientIPHeader  string           `json:"clientIPHeader,omitempty"`
 	RateLimit       *RateLimitConfig `json:"rateLimit,omitempty"`
@@ -111,6 +112,7 @@ type Gateway struct {
 	collectionByKey     map[string]Collection
 	collectionsByServer map[string][]Collection
 	defaultQuality      string
+	maxQuality          string
 	allowJSONLyrics     bool
 	clientIPHeader      string
 	limiter             *rateLimiter
@@ -221,6 +223,13 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		}
 	}
 	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
+	maxQuality := strings.ToLower(strings.TrimSpace(cfg.MaxQuality))
+	if maxQuality != "" {
+		if !music.KnownQuality(maxQuality) {
+			return Config{}, errors.New("invalid site gateway maxQuality")
+		}
+		maxQuality = music.NormalizeQuality(maxQuality)
+	}
 	collections := make([]Collection, len(cfg.Collections))
 	seenCollections := make(map[string]bool, len(cfg.Collections))
 	for i, c := range cfg.Collections {
@@ -291,6 +300,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		Origins:         origins,
 		Collections:     collections,
 		DefaultQuality:  defaultQuality,
+		MaxQuality:      maxQuality,
 		AllowJSONLyrics: cfg.AllowJSONLyrics,
 		ClientIPHeader:  clientIPHeader,
 		RateLimit:       rateLimit,
@@ -329,6 +339,7 @@ func New(upstream http.Handler, token, secret string, cfg Config) (*Gateway, err
 		collectionByKey:     byKey,
 		collectionsByServer: byServer,
 		defaultQuality:      norm.DefaultQuality,
+		maxQuality:          norm.MaxQuality,
 		allowJSONLyrics:     norm.AllowJSONLyrics,
 		clientIPHeader:      norm.ClientIPHeader,
 		now:                 time.Now,
@@ -826,9 +837,9 @@ func (g *Gateway) fetchAsset(ctx context.Context, server, kind, variant, id stri
 }
 
 // parseGatewayQuery parses /api query parameters strictly without allocating a map.
-func parseGatewayQuery(raw string, allowFormat bool) (server, kind, id, format string, hasFormat, ok bool) {
+func parseGatewayQuery(raw string, allowFormat, allowQuality bool) (server, kind, id, format, quality string, hasFormat, hasQuality, ok bool) {
 	if raw == "" {
-		return "", "", "", "", false, false
+		return "", "", "", "", "", false, false, false
 	}
 	var seenServer, seenType, seenID bool
 	for part := range strings.SplitSeq(raw, "&") {
@@ -839,41 +850,46 @@ func parseGatewayQuery(raw string, allowFormat bool) (server, kind, id, format s
 		if strings.ContainsAny(k, "%+") {
 			var err error
 			if k, err = url.QueryUnescape(k); err != nil {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 		}
 		if hasEq && strings.ContainsAny(v, "%+") {
 			var err error
 			if v, err = url.QueryUnescape(v); err != nil {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 		}
 		switch k {
 		case "server":
 			if seenServer {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 			seenServer, server = true, v
 		case "type":
 			if seenType {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 			seenType, kind = true, v
 		case "id":
 			if seenID {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 			seenID, id = true, v
 		case "format":
 			if !allowFormat || hasFormat {
-				return "", "", "", "", false, false
+				return "", "", "", "", "", false, false, false
 			}
 			hasFormat, format = true, v
+		case "quality":
+			if !allowQuality || hasQuality {
+				return "", "", "", "", "", false, false, false
+			}
+			hasQuality, quality = true, strings.ToLower(strings.TrimSpace(v))
 		default:
-			return "", "", "", "", false, false
+			return "", "", "", "", "", false, false, false
 		}
 	}
-	return server, kind, id, format, hasFormat, true
+	return server, kind, id, format, quality, hasFormat, hasQuality, true
 }
 
 func writeGatewayError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
@@ -961,13 +977,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeGatewayError(w, r, http.StatusNotFound, "NOT_FOUND", "Not found")
 		return
 	}
-	server, kind, id, format, hasFormat, ok := parseGatewayQuery(r.URL.RawQuery, g.allowJSONLyrics)
+	server, kind, id, format, quality, hasFormat, hasQuality, ok := parseGatewayQuery(r.URL.RawQuery, g.allowJSONLyrics, g.maxQuality != "")
 	if !ok || len(id) > 256 || (kind == "fm" && id != "") || (kind != "fm" && id == "") {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid request")
 		return
 	}
 	if hasFormat && (!g.allowJSONLyrics || kind != "lrc" || format != "json") {
 		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid lyric format parameter")
+		return
+	}
+	if hasQuality && (g.maxQuality == "" || kind != "url" || quality == "" || !music.ValidQuality(server, quality)) {
+		writeGatewayError(w, r, http.StatusBadRequest, "INVALID_MUSIC_REQUEST", "Invalid quality parameter")
 		return
 	}
 	if kind == "fm" {
@@ -1003,6 +1023,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	permitted, failed, fromFM := false, false, false
 	variant := ""
+	capVariant := g.maxQuality
 	permKey := kind + ":" + id
 	for _, collection := range g.collectionsByServer[server] {
 		data, err := g.load(r.Context(), collection)
@@ -1011,9 +1032,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if data.permitted[permKey] {
-			permitted = true
-			if kind == "url" {
-				variant = data.urlQuality[id]
+			if !permitted {
+				permitted = true
+				if kind == "url" {
+					variant = data.urlQuality[id]
+				}
+			}
+			if kind == "url" && hasQuality {
+				if q := data.urlQuality[id]; q != "" && music.QualityRank(q) > music.QualityRank(capVariant) {
+					capVariant = q
+				}
+				continue
 			}
 			break
 		}
@@ -1027,6 +1056,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fromFM = true
 			if kind == "url" {
 				variant = data.urlQuality[id]
+				if hasQuality {
+					if q := data.urlQuality[id]; q != "" && music.QualityRank(q) > music.QualityRank(capVariant) {
+						capVariant = q
+					}
+				}
 			}
 		}
 	}
@@ -1037,6 +1071,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Media item not allowed")
 		}
 		return
+	}
+	if kind == "url" && hasQuality {
+		requested := music.NormalizeQuality(quality)
+		if !music.QualityWithinCap(requested, capVariant) {
+			writeGatewayError(w, r, http.StatusForbidden, "SITE_GATEWAY_FORBIDDEN", "Requested quality not allowed")
+			return
+		}
+		variant = requested
 	}
 	if kind == "lrc" && format == "json" {
 		variant = "json"

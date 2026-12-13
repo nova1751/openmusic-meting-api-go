@@ -56,6 +56,7 @@ describe('OverviewPanel', () => {
             origins: ['https://blog.example'],
             collections: [{ server: 'netease', type: 'playlist', id: '1' }],
             defaultQuality: 'standard',
+            maxQuality: '',
             allowJSONLyrics: false,
             clientIPHeader: 'X-Real-Ip',
             rateLimit: { requestsPerMinute: 180, burst: 45, disabled: false },

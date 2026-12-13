@@ -128,6 +128,7 @@ func siteGatewayConfigToDTO(cfg sitegateway.Config) adminapi.SiteGatewayConfig {
 		Origins:         origins,
 		Collections:     collections,
 		DefaultQuality:  cfg.DefaultQuality,
+		MaxQuality:      cfg.MaxQuality,
 		AllowJSONLyrics: cfg.AllowJSONLyrics,
 		ClientIPHeader:  cfg.ClientIPHeader,
 		RateLimit:       rl,
@@ -180,6 +181,7 @@ func (a *Admin) updateSiteGateway(w http.ResponseWriter, r *http.Request, s *ses
 		Origins:         input.Origins,
 		Collections:     collections,
 		DefaultQuality:  input.DefaultQuality,
+		MaxQuality:      input.MaxQuality,
 		AllowJSONLyrics: input.AllowJSONLyrics,
 		ClientIPHeader:  clientIPHeader,
 		RateLimit: &sitegateway.RateLimitConfig{
@@ -230,6 +232,7 @@ func (a *Admin) updateSiteGateway(w http.ResponseWriter, r *http.Request, s *ses
 		"origins", len(norm.Origins),
 		"collections", len(norm.Collections),
 		"defaultQuality", norm.DefaultQuality,
+		"maxQuality", norm.MaxQuality,
 		"allowJSONLyrics", norm.AllowJSONLyrics,
 		"reloaded", a.siteGateway.Reloader != nil,
 	)
@@ -365,6 +368,10 @@ func validateSiteGatewayInput(cfg sitegateway.Config) string {
 		}
 	}
 	defaultQuality := strings.ToLower(strings.TrimSpace(cfg.DefaultQuality))
+	maxQuality := strings.ToLower(strings.TrimSpace(cfg.MaxQuality))
+	if maxQuality != "" && !music.KnownQuality(maxQuality) {
+		return "允许客户端自选的最高音质上限不合法：" + maxQuality
+	}
 	seen := make(map[string]bool, len(cfg.Collections))
 	for _, c := range cfg.Collections {
 		server := strings.ToLower(strings.TrimSpace(c.Server))

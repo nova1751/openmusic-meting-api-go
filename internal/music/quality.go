@@ -34,6 +34,19 @@ func ValidQuality(platform, quality string) bool {
 	}
 }
 
+// KnownQuality reports whether quality is recognized by at least one platform.
+func KnownQuality(quality string) bool {
+	if quality == "" {
+		return false
+	}
+	for platform := range qualities {
+		if ValidQuality(platform, quality) {
+			return true
+		}
+	}
+	return false
+}
+
 func NormalizeQuality(quality string) string {
 	switch quality {
 	case "", "128":
@@ -45,6 +58,39 @@ func NormalizeQuality(quality string) string {
 	default:
 		return quality
 	}
+}
+
+// QualityRank returns a relative tier order for capping client-requested quality.
+func QualityRank(quality string) int {
+	switch NormalizeQuality(quality) {
+	case "standard":
+		return 1
+	case "higher":
+		return 2
+	case "exhigh":
+		return 3
+	case "lossless":
+		return 4
+	case "hires":
+		return 5
+	case "jyeffect":
+		return 6
+	case "sky", "atmos", "viper_atmos", "viper_tape", "viper_clear", "viper_hifi", "acappella", "multitrack":
+		return 7
+	case "jymaster", "master", "studio":
+		return 8
+	case "dolby":
+		return 9
+	default:
+		return 0
+	}
+}
+
+// QualityWithinCap reports whether requested quality is at or below capQuality.
+func QualityWithinCap(requested, capQuality string) bool {
+	reqRank := QualityRank(requested)
+	capRank := QualityRank(capQuality)
+	return reqRank > 0 && capRank > 0 && reqRank <= capRank
 }
 
 func RequiredMembership(neteaseQuality string) Membership {

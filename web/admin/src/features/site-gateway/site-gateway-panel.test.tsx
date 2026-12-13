@@ -22,6 +22,7 @@ const FILE_STATE: SiteGatewayState = {
     origins: ['https://blog.example.com'],
     collections: [{ server: 'netease', type: 'playlist', id: '111', quality: 'standard' }],
     defaultQuality: 'standard',
+    maxQuality: '',
     allowJSONLyrics: false,
     clientIPHeader: 'Cf-Connecting-Ip',
     rateLimit: { requestsPerMinute: 180, burst: 45, disabled: false },
@@ -47,6 +48,7 @@ function renderPanel(initial: SiteGatewayState = FILE_STATE) {
           origins: body.origins,
           collections: body.collections,
           defaultQuality: body.defaultQuality,
+          maxQuality: body.maxQuality,
           allowJSONLyrics: body.allowJSONLyrics,
           clientIPHeader: current.clientIPHeaderFromEnv ? 'Cf-Connecting-Ip' : body.clientIPHeader,
           rateLimit: body.rateLimit,
@@ -101,6 +103,7 @@ describe('SiteGatewayPanel', () => {
     expect(puts[0]).toEqual({
       origins: ['https://blog.example.com', 'https://www.example.com'],
       defaultQuality: 'standard',
+      maxQuality: '',
       allowJSONLyrics: false,
       clientIPHeader: '',
       rateLimit: { disabled: false, requestsPerMinute: 180, burst: 45 },

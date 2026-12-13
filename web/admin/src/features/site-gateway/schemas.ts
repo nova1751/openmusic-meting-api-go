@@ -64,6 +64,12 @@ export const GLOBAL_QUALITY_OPTIONS: QualityOption[] = [
   { value: 'studio', label: '录音室音质（仅汽水）' },
 ]
 
+export const MAX_QUALITY_OPTIONS: QualityOption[] = [
+  { value: DEFAULT_QUALITY_SENTINEL, label: '禁止自选（锁定默认音质）' },
+  ...COMMON_QUALITIES,
+  { value: 'hires', label: 'Hi-Res（网易云 / 酷狗，其他平台最高无损）' },
+]
+
 export function collectionQualityOptions(server: GatewayServer): QualityOption[] {
   const extra =
     server === 'netease'
@@ -251,6 +257,7 @@ const fmRefreshSchema = z.string().trim().refine(
 export const siteGatewaySchema = z.object({
   originsText: z.string(),
   defaultQuality: z.string(),
+  maxQuality: z.string(),
   allowJSONLyrics: z.boolean(),
   clientIPHeader: z.string().trim().refine(v => v === '' || HEADER_NAME_RE.test(v), '请求头名称不合法（示例：X-Real-IP）'),
   rateLimitEnabled: z.boolean(),
@@ -342,6 +349,7 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
     return {
       originsText: '',
       defaultQuality: 'standard',
+      maxQuality: '',
       allowJSONLyrics: false,
       clientIPHeader: state.clientIPHeaderFromEnv ? state.defaultClientIPHeader : '',
       rateLimitEnabled: true,
@@ -361,6 +369,7 @@ export function stateToFormValues(state: SiteGatewayState): SiteGatewayFormValue
   return {
     originsText: cfg.origins.join('\n'),
     defaultQuality: cfg.defaultQuality || '',
+    maxQuality: cfg.maxQuality || '',
     allowJSONLyrics: cfg.allowJSONLyrics,
     clientIPHeader: cfg.clientIPHeader || '',
     rateLimitEnabled: !cfg.rateLimit.disabled,
@@ -394,6 +403,7 @@ export function formValuesToRequest(values: SiteGatewayFormValues, clientIPHeade
   return {
     origins: parseOriginsLines(values.originsText),
     defaultQuality: values.defaultQuality.trim().toLowerCase(),
+    maxQuality: values.maxQuality.trim().toLowerCase(),
     allowJSONLyrics: values.allowJSONLyrics,
     clientIPHeader: clientIPHeaderLocked ? '' : values.clientIPHeader.trim(),
     rateLimit: {

@@ -274,6 +274,7 @@ export interface SiteGatewayConfig {
   origins: string[];
   collections: SiteGatewayCollection[];
   defaultQuality: string;
+  maxQuality: string;
   allowJSONLyrics: boolean;
   clientIPHeader: string;
   rateLimit: SiteGatewayRateLimit;
@@ -294,6 +295,7 @@ export interface UpdateSiteGatewayRequest {
   origins: string[];
   collections: SiteGatewayCollection[];
   defaultQuality: string;
+  maxQuality: string;
   allowJSONLyrics: boolean;
   clientIPHeader: string;
   rateLimit: SiteGatewayRateLimit;

@@ -328,6 +328,7 @@ type SiteGatewayConfig struct {
 	Origins         []string                `json:"origins"`
 	Collections     []SiteGatewayCollection `json:"collections"`
 	DefaultQuality  string                  `json:"defaultQuality"`
+	MaxQuality      string                  `json:"maxQuality"`
 	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
 	ClientIPHeader  string                  `json:"clientIPHeader"`
 	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
@@ -350,6 +351,7 @@ type UpdateSiteGatewayRequest struct {
 	Origins         []string                `json:"origins"`
 	Collections     []SiteGatewayCollection `json:"collections"`
 	DefaultQuality  string                  `json:"defaultQuality"`
+	MaxQuality      string                  `json:"maxQuality"`
 	AllowJSONLyrics bool                    `json:"allowJSONLyrics"`
 	ClientIPHeader  string                  `json:"clientIPHeader"`
 	RateLimit       SiteGatewayRateLimit    `json:"rateLimit"`
